@@ -8,13 +8,13 @@ var pages = [
 ];
 var index = 0;
 
+// the previews css/welcome.css shows on hover
 var preloadImages = [
-"NewTabRedirect-options.quick.png",
-"NewTabRedirect-options.saved-nohighlight.png",
-"NewTabRedirect-options.saved.png",
-"NewTabRedirect-options.save.png",
-"NewTabRedirect-options.sync.png",
-"NewTabRedirect-options.url.png"
+"tabsetgo-options.quick.png",
+"tabsetgo-options.saved.png",
+"tabsetgo-options.save.png",
+"tabsetgo-options.sync.png",
+"tabsetgo-options.url.png"
 ]
 
 function resize_elements(initializing) {
@@ -149,18 +149,11 @@ function init() {
         img.src = "images/screenshots/" + pic;
     });
 
-    forEach.call(document.querySelectorAll("[href='chrome://settings']"), function(elem) {
+    // A page can't follow a chrome:// link by itself.
+    forEach.call(document.querySelectorAll("[href='chrome://extensions/']"), function(elem) {
         elem.addEventListener("click", function(e){
             e.preventDefault();
-            chrome.tabs.create({url: "chrome://settings/extensions"});
-            return false;
-        }, false);
-    });
-
-    forEach.call(document.querySelectorAll("[href='chrome://settings/extensions']"), function(elem) {
-        elem.addEventListener("click", function(e){
-            e.preventDefault();
-            chrome.tabs.create({url: "chrome://settings/extensions"});
+            chrome.tabs.create({url: "chrome://extensions/"});
             return false;
         }, false);
     });

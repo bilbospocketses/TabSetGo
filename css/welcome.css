@@ -200,10 +200,3 @@ span.intro_explain {
     font-size:0.8em;
     margin-top:0.3em;
 }
-
-a.settings-link {
-    display:inline-block;
-    color: var(--text);
-    font-size: 1.2em;
-    text-decoration: none;
-}
