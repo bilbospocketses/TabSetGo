@@ -59,7 +59,7 @@ the one for the zip you are uploading.
 When uploading **v4.0.0**:
 
 ```text
-TabSetGo replaces your browser's new tab page with any URL you choose — a website, an internal dashboard, a chrome:// page, or even a local HTML file you built yourself. Leave the URL blank to get TabSetGo's built-in Apps page: a clean new tab with a focused address bar, optional top sites, and an optional bookmarks bar.
+TabSetGo replaces your browser's new tab page with any URL you choose — a website, an internal dashboard, a chrome:// page, or even a local HTML file you built yourself. Leave the URL blank to get TabSetGo's built-in Apps page: a clean new tab with optional top sites and an optional bookmarks bar.
 
 Settings are stored locally and are self-healing: if the browser ever loses the local copy of your URL (interrupted writes, profile hiccups), TabSetGo restores it from the copy in your browser's sync storage, if there is one. Syncing your URL through your browser account is off until you turn it on.
 
@@ -72,7 +72,7 @@ No data is collected, and the extension contacts no server. Your settings live i
 When uploading **v4.1.1**:
 
 ```text
-TabSetGo replaces your browser's new tab page with any URL you choose — a website, an internal dashboard, a chrome:// page, or even a local HTML file you built yourself. Leave the URL blank to get TabSetGo's built-in Apps page: a clean new tab with a focused address bar, optional top sites, and an optional bookmarks bar.
+TabSetGo replaces your browser's new tab page with any URL you choose — a website, an internal dashboard, a chrome:// page, or even a local HTML file you built yourself. Leave the URL blank to get TabSetGo's built-in Apps page: a clean new tab with optional top sites and an optional bookmarks bar.
 
 Settings are stored locally and are self-healing: if the browser ever loses the local copy of your URL (interrupted writes, profile hiccups), TabSetGo restores it from the copy in your browser's sync storage, if there is one. Syncing your settings across devices is off until you turn it on.
 

@@ -214,10 +214,10 @@
                     </p>
                     <dl>
                          <dt>
-                             <em>topSites</em>: <strong>"Read and modify your browsing history"</strong>
+                             <em>topSites</em>: <strong>"Read a list of your most frequently visited websites"</strong>
                          </dt>
                          <dd>
-                             This permission is bundled in the same warning as the history permission (which isn't used by this extension). The 'topSites' permission simply allows getting the top 20 most visited sites. The warning you get when enabling this permission is silly because it can't read any more of your history than the recent sites, and has no way to modify your history. See the <a href="http://developer.chrome.com/extensions/topSites" title="topSites summary" target="_blank">development documents</a> for more.
+                             The 'Apps' page shows up to 20 of these sites; you choose how many. The permission gives access to that list only, not to the rest of your browsing history, and can't change your history. See the <a href="http://developer.chrome.com/extensions/topSites" title="topSites summary" target="_blank">development documents</a> for more.
                          </dd>
                          <dt>
                              <em>management</em>: <strong>"Manage your apps, extensions, and themes"</strong>
@@ -226,7 +226,7 @@
                             The custom 'Apps' page only needs the 'apps' part of this permission. In fact, I have to filter out extensions and themes because everything is returned in the query. By 'manage', this means the extension can allow you to view, create, edit, or delete apps. Currently, the custom 'Apps' page retrieves apps and allows you to uninstall apps directly from within the 'Apps' page. You're provided confirmation. Generally, you should be cautious about enabling this permission in extensions, because it also allows extensions to install apps or uninstall the extension itself. Unfortunately, the permission is all or nothing, otherwise I'd request the bare minimum. This is the only required permission for the custom 'Apps' page to make sense.  See the <a href="http://developer.chrome.com/extensions/management" title="management summary" target="_blank">development documents</a> for more.
                         </dd>
                         <dt>
-                            <em>bookmarks</em>: <strong>"Read and modify your bookmarks"</strong>
+                            <em>bookmarks</em>: <strong>"Read and change your bookmarks"</strong>
                         </dt>
                         <dd>
                             Again, an all-or-nothing permission. The 'Apps' page can display between 5 and 40 bookmarks from your bookmarks bar. There's no modification going on. See the <a href="http://developer.chrome.com/extensions/bookmarks" title="bookmarks summary" target="_blank">development documents</a> for more.

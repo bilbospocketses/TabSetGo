@@ -18,8 +18,8 @@ Sets a custom URL to load in new tabs. Choose from:
 * Popular URLs
 * Your own URL — including a local file (`file:///...`), so you can build your
   own new tab page
-* Or leave the URL blank for the built-in Apps page (clear, focused address
-  bar, optional top sites + bookmarks bar)
+* Or leave the URL blank for the built-in Apps page (optional top sites +
+  bookmarks bar)
 * Light and dark themes — follows your OS by default, with a System / Light /
   Dark choice in options, applied across all pages with no white flash
 
@@ -76,9 +76,8 @@ To redirect to a `file:///` URL, go to `chrome://extensions`, open TabSetGo's
 
 ### Omnibar focus
 
-With the built-in Apps page you can type straight into the address bar. With a
-custom URL, the browser controls address bar focus and extensions cannot
-change it — `CTRL+L` jumps to the address bar.
+The browser decides whether a new tab puts the cursor in the address bar;
+TabSetGo can't control it. `CTRL+L` jumps to the address bar.
 
 ## Development
 

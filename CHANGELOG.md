@@ -9,8 +9,22 @@ Historical release notes prior to this file live in [changes.txt](changes.txt).
 
 ## [Unreleased]
 
+## [4.1.1] - 2026-12-26
+
 ### Added
 
+- Options: a **Disconnect** button for every sync provider with something
+  stored on this machine (WebDAV server details and app password, cloud
+  tokens, the synced folder's handle), whether it is the active provider or
+  not. The engine could disconnect before, but no page asked it to, so a
+  stored WebDAV password could not be removed. A disconnect cuts off requests
+  under way, nothing is sent after it, and only the active provider's
+  disconnect turns sync off.
+- Options: a line that says what the chosen provider is connected to, or that
+  it is not connected. An error or the last sync time no longer hides that.
+- The `identity` permission, which the Dropbox, OneDrive and Google Drive
+  sign-ins need. Without it they would have failed once their client IDs are
+  filled in. Chrome lists no warning for it.
 - chore: Dependabot version updates for npm and github-actions (weekly,
   grouped) (#17)
 - chore: OpenSSF Scorecard workflow — weekly supply-chain scoring with SARIF
@@ -27,6 +41,18 @@ Historical release notes prior to this file live in [changes.txt](changes.txt).
 
 ### Changed
 
+- `minimum_chrome_version` is 104, the first version with the `favicon`
+  permission.
+- The store zip no longer carries the e2e suite's test provider, the source
+  maps, or the unminified Font Awesome sheet.
+- PRIVACY.md, README.md, SECURITY.md, the store texts, the OAuth guide and the
+  texts on the options and welcome pages now say what sync stores and sends,
+  and what each permission is for. In particular, neither site icons nor
+  redirects need `<all_urls>`; only sync does. They quote Chrome's current
+  permission warnings and no longer promise a focused address bar, which the
+  browser decides.
+- The welcome page's intro describes the sync picker, and its pictures are
+  regenerated from the current options page.
 - test: the e2e suite no longer fails for running slow. Every fixed sleep
   waits instead on the storage write, page state or event it stood in for,
   and every bound (including Playwright's 30 s default) is now a 120 s hang
@@ -49,36 +75,6 @@ Historical release notes prior to this file live in [changes.txt](changes.txt).
   justifications (#16)
 - build(deps): actions group bumps — checkout 7.0.1, scorecard-action 2.4.4,
   codeql-action 4.37.3 (#20)
-
-## [4.1.1] - 2026-12-26
-
-### Added
-
-- Options: a **Disconnect** button for every sync provider with something
-  stored on this machine (WebDAV server details and app password, cloud
-  tokens, the synced folder's handle), whether it is the active provider or
-  not. The engine could disconnect before, but no page asked it to, so a
-  stored WebDAV password could not be removed. A disconnect cuts off requests
-  under way, nothing is sent after it, and only the active provider's
-  disconnect turns sync off.
-- Options: a line that says what the chosen provider is connected to, or that
-  it is not connected. An error or the last sync time no longer hides that.
-- The `identity` permission, which the Dropbox, OneDrive and Google Drive
-  sign-ins need. Without it they would have failed once their client IDs are
-  filled in. Chrome lists no warning for it.
-
-### Changed
-
-- `minimum_chrome_version` is 104, the first version with the `favicon`
-  permission.
-- The store zip no longer carries the e2e suite's test provider, the source
-  maps, or the unminified Font Awesome sheet.
-- PRIVACY.md, README.md, SECURITY.md, the store texts, the OAuth guide and the
-  texts on the options and welcome pages now say what sync stores and sends,
-  and what each permission is for. In particular, neither site icons nor
-  redirects need `<all_urls>`; only sync does.
-- The welcome page's intro describes the sync picker, and its pictures are
-  regenerated from the current options page.
 
 ### Removed
 
