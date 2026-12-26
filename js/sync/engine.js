@@ -424,6 +424,8 @@
 
     NS.engine = {
         'init': function () {
+            // sign-ins stored by 4.1.0 and before, whatever provider is on
+            NS.secrets.takeOverAll();
             return ensureMigrated().then(pullNow);
         },
         'pullNow': pullNow,

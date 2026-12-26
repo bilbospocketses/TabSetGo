@@ -36,7 +36,7 @@
                 'accessToken': params.access_token,
                 'expiresAt': Date.now() + (parseInt(params.expires_in, 10) || 3600) * 1000
             };
-            return NS.oauth.setTokens(ID, tokens).then(function () {
+            return NS.oauth.setTokens(ID, tokens, signal).then(function () {
                 return tokens.accessToken;
             });
         });
@@ -77,6 +77,9 @@
         'label': 'Google Drive',
 
         'isAvailable': function () {
+            if (NS.secrets.inPrivateWindow()) {
+                return Promise.resolve({ 'ok': false, 'reason': 'not in a private window' });
+            }
             return Promise.resolve(clientId()
                 ? { 'ok': true }
                 : { 'ok': false, 'reason': 'not configured' });
@@ -90,11 +93,11 @@
         },
 
         'disconnect': function () {
-            return NS.oauth.setTokens(ID, null);
+            return NS.secrets.remove(ID);
         },
 
         'stored': function () {
-            return NS.oauth.getTokens(ID).then(Boolean);
+            return NS.secrets.has(ID);
         },
 
         'pull': function (signal) {
@@ -160,11 +163,7 @@
             if (!clientId()) {
                 return Promise.resolve({ 'connected': false, 'detail': 'Needs a one-time app registration (docs/oauth-setup.md).' });
             }
-            return NS.oauth.getTokens(ID).then(function (tokens) {
-                return tokens
-                    ? { 'connected': true, 'detail': 'Connected to your Drive app data.' }
-                    : { 'connected': false, 'detail': 'Use the Connect account button below.' };
-            });
+            return NS.oauth.connection(ID, 'Connected to your Drive app data.');
         }
     });
 })();

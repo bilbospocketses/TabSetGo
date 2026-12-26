@@ -31,7 +31,7 @@ Security fixes target the latest commit on `master` and ship in the next store r
 
 ## Scope
 
-In scope: everything the extension ships — the MV3 service worker, the new-tab / options / welcome pages, storage handling (`storage.local` / `storage.sync` semantics and the self-heal path), the sync engine and every provider (browser account, synced folder via the File System Access API, the WebDAV client, and the Dropbox / OneDrive (authorization code with PKCE) and Google Drive (implicit grant) OAuth flows, including how the WebDAV password and the tokens are stored), and the vendored libraries as bundled (AngularJS).
+In scope: everything the extension ships — the MV3 service worker, the new-tab / options / welcome pages, storage handling (`storage.local` / `storage.sync` semantics and the self-heal path), the sync engine and every provider (browser account, synced folder via the File System Access API, the WebDAV client, and the Dropbox / OneDrive (authorization code with PKCE) and Google Drive (implicit grant) OAuth flows, including how the WebDAV password and the tokens are encrypted and stored), and the vendored libraries as bundled (AngularJS).
 
 Of particular interest: anything that lets a visited web page read or alter extension settings, exfiltrate sync credentials/tokens, or redirect new tabs somewhere the user didn't choose.
 

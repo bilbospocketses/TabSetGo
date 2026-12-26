@@ -274,6 +274,11 @@ async function localState(page) {
 
 const { context, extId, installed } = await launch();
 console.log(`Extension loaded: ${extId}`);
+const consoleLines = [];
+const keepLine = (m) => consoleLines.push(m.text());
+context.on('console', keepLine);
+context.serviceWorkers().forEach((w) => w.on('console', keepLine));
+context.on('serviceworker', (w) => w.on('console', keepLine));
 const ops = await storagePage(context, extId);
 
 // --- Scenario 1: #235 broken state -> new tab should still redirect
@@ -914,8 +919,9 @@ const asked = await worker().evaluate(() => {
   return self.__asked;
 });
 store = await readStorage(ops);
+const kept = await worker().evaluate(() => self.TabSetGoSync.oauth.getTokens('onedrive'));
 record('S13d a sign-in renewed during a disconnect is not stored again',
-  !store.local.oauthTokens?.dropbox && store.local.oauthTokens?.onedrive?.accessToken === 'keep' &&
+  !store.local.oauthTokens?.dropbox && !!store.local.oauthTokens?.onedrive && kept?.accessToken === 'keep' &&
     asked.join() === 'api.dropboxapi.com',
   `tokens=${JSON.stringify(store.local.oauthTokens)} asked=${asked.join()}`);
 
@@ -1146,6 +1152,263 @@ record('S19i first connect to Browser sync: the filled address wins there too',
 await setState(ops, { local: { url: TARGET, syncProvider: 'off' } });
 blankDav.close();
 
+// --- Scenario 20: the WebDAV password and the cloud tokens are stored encrypted
+const SECRETS = ['dav-secret-1', 'dav-secret-2', 'access-secret-1', 'refresh-secret-1', 'access-secret-2', 'other-secret-1'];
+const vaultSeen = []; // { method, auth, body } in order of arrival
+let vaultFile = null;
+const vaultDav = createServer((req, res) => {
+  const chunks = [];
+  req.on('data', (c) => chunks.push(c));
+  req.on('end', () => {
+    const body = Buffer.concat(chunks).toString('utf8');
+    vaultSeen.push({ method: req.method, auth: req.headers.authorization, body });
+    if (req.method === 'PUT') { vaultFile = body; res.statusCode = 201; res.end(); }
+    else { res.statusCode = vaultFile === null ? 404 : 200; res.end(vaultFile || ''); }
+  });
+});
+await new Promise((r) => vaultDav.listen(0, '127.0.0.1', r));
+const vaultBase = `http://127.0.0.1:${vaultDav.address().port}/sync`;
+const auth = (password) => 'Basic ' + Buffer.from(`u:${password}`).toString('base64');
+// A secret as such, or as the header that carries it.
+const showsSecret = (text) => SECRETS.filter((s) => text.includes(s) || text.includes(Buffer.from(`u:${s}`).toString('base64')));
+const rawLocal = async () => JSON.stringify(await localState(ops));
+const connectVault = (appPassword) => ops.evaluate((opts) =>
+  chrome.runtime.sendMessage({ type: 'tabsetgo-sync-connect', id: 'webdav', opts }), { baseUrl: vaultBase, username: 'u', appPassword });
+const syncNow = () => ops.evaluate(() => chrome.runtime.sendMessage({ type: 'tabsetgo-sync-now' }));
+// Read a stored secret the way the engine does. (Null where there is no such code.)
+const readSecret = (name) => worker().evaluate((name) =>
+  (self.TabSetGoSync.secrets ? self.TabSetGoSync.secrets.read(name) : null), name);
+async function connectionText() {
+  await ops.reload();
+  await optionsReady(ops);
+  return ops.evaluate(() => document.querySelector('.sync-connection').textContent);
+}
+const browserCdp = await context.browser().newBrowserCDPSession();
+const workerTargets = async () => (await browserCdp.send('Target.getTargets')).targetInfos
+  .filter((i) => i.type === 'service_worker' && i.url.includes(extId));
+// Stop the worker, as the browser does with an idle one, and wake it again.
+async function restartWorker() {
+  await worker().evaluate(() => { self.__before = true; });
+  for (const target of await workerTargets()) await browserCdp.send('Target.closeTarget', { targetId: target.targetId });
+  await waitFor('the worker to stop', async () => (await workerTargets()).length === 0);
+  await ops.evaluate(() => chrome.runtime.sendMessage({ type: 'tabsetgo-sync-status' }));
+  await waitFor('a new worker', () => worker().evaluate(() => !self.__before));
+}
+// The stored key: how many there are, and what it allows.
+const keyFacts = () => ops.evaluate(() => new Promise((resolve, reject) => {
+  indexedDB.databases().then((all) => {
+    if (!all.some((d) => d.name === 'tabsetgo-secrets')) { resolve(null); return; }
+    const open = indexedDB.open('tabsetgo-secrets');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const read = open.result.transaction('keys').objectStore('keys').getAll();
+      read.onerror = () => reject(read.error);
+      read.onsuccess = async () => {
+        open.result.close();
+        const [key] = read.result;
+        const exported = key && await crypto.subtle.exportKey('raw', key).then(() => true, () => false);
+        resolve({ count: read.result.length, name: key?.algorithm.name, length: key?.algorithm.length, extractable: key?.extractable, exported });
+      };
+    };
+  }, reject);
+}));
+const forgetKey = () => ops.evaluate(() => new Promise((resolve, reject) => {
+  const gone = indexedDB.deleteDatabase('tabsetgo-secrets');
+  gone.onsuccess = () => resolve(true);
+  gone.onerror = () => reject(gone.error);
+}));
+
+await setState(ops, { local: { url: 'https://vault.example/', syncProvider: 'off' } });
+await drainEngine({ empty: false });
+const vaultReply = await connectVault('dav-secret-1');
+let raw = await rawLocal();
+const facts = await keyFacts();
+await restartWorker();
+vaultSeen.length = 0;
+await syncNow();
+const rawAfter = await rawLocal();
+record('S20a a connected WebDAV password is not readable in storage.local, also after a worker restart',
+  vaultReply?.ok === true && showsSecret(raw).length === 0 && showsSecret(rawAfter).length === 0 &&
+    vaultSeen.length > 0 && vaultSeen.every((r) => r.auth === auth('dav-secret-1')),
+  `shown=${showsSecret(raw).join() || 'none'} after restart=${showsSecret(rawAfter).join() || 'none'} server got the password=${vaultSeen.length > 0 && vaultSeen.every((r) => r.auth === auth('dav-secret-1'))}`);
+record('S20b the key is AES-GCM, 256 bit, one, and cannot be exported',
+  facts?.count === 1 && facts.name === 'AES-GCM' && facts.length === 256 && facts.extractable === false && facts.exported === false,
+  JSON.stringify(facts));
+
+const boxes = [];
+for (let i = 0; i < 2; i++) {
+  await connectVault('dav-secret-1');
+  boxes.push((await localState(ops)).webdavConfig.appPassword);
+}
+const ivBytes = boxes.map((b) => (b.iv ? Buffer.from(b.iv, 'base64').length : 0));
+record('S20c the same password is encrypted with a fresh 12-byte IV every time',
+  ivBytes.join() === '12,12' && boxes[0].iv !== boxes[1].iv && boxes[0].data !== boxes[1].data,
+  `iv bytes=${ivBytes.join()} different=${boxes[0].iv !== boxes[1].iv}`);
+
+// The worker and a page start without a key at the same moment. Each one is
+// held right after it has made a key of its own, until the other has too.
+await forgetKey();
+const keyRace = async () => {
+  const vault = self.TabSetGoSync?.secrets;
+  if (!vault) return null;
+  const make = crypto.subtle.generateKey.bind(crypto.subtle);
+  const channel = new BroadcastChannel('key-race');
+  const other = new Promise((resolve) => {
+    channel.onmessage = (m) => { if (m.data === 'made') { channel.postMessage('seen'); resolve(); } else resolve(); };
+  });
+  crypto.subtle.generateKey = async (...args) => {
+    const key = await make(...args);
+    channel.postMessage('made');
+    await other;
+    return key;
+  };
+  try { return await vault.seal('race', 'other-secret-1'); } finally { delete crypto.subtle.generateKey; channel.close(); }
+};
+await ops.addScriptTag({ url: `chrome-extension://${extId}/js/sync/secrets.js` }).catch(() => {});
+const sealedBoth = await Promise.all([worker().evaluate(keyRace), ops.evaluate(keyRace)]);
+const openBoth = (boxes) => Promise.all(boxes.map((b) => self.TabSetGoSync.secrets.open('race', b)));
+const openedByWorker = sealedBoth[0] && sealedBoth[1] ? await worker().evaluate(openBoth, sealedBoth) : [];
+const openedByPage = sealedBoth[0] && sealedBoth[1] ? await ops.evaluate(openBoth, sealedBoth) : [];
+const oneKey = await keyFacts();
+record('S20d worker and page starting without a key end up with one, and nothing is encrypted with another',
+  [...openedByWorker, ...openedByPage].join() === Array(4).fill('other-secret-1').join() && oneKey?.count === 1,
+  `keys=${oneKey?.count} readable by both=${openedByWorker.length + openedByPage.length} of 4`);
+
+// Plain sign-ins of an earlier version, sync off: a worker start is enough.
+const PLAIN_TOKENS = {
+  dropbox: { accessToken: 'access-secret-1', refreshToken: 'refresh-secret-1', expiresAt: 1 },
+  onedrive: { accessToken: 'other-secret-1', refreshToken: 'refresh-secret-1', expiresAt: 1 },
+};
+const plainLocal = {
+  url: 'https://vault.example/', syncProvider: 'off',
+  webdavConfig: { baseUrl: vaultBase, username: 'u', appPassword: 'dav-secret-2' },
+  oauthTokens: PLAIN_TOKENS,
+};
+await setState(ops, { local: plainLocal });
+await forgetKey();
+await restartWorker();
+await waitFor('the plain sign-ins to be replaced', async () => showsSecret(await rawLocal()).length === 0);
+raw = await rawLocal();
+const readBack = [await readSecret('webdav'), await readSecret('dropbox'), await readSecret('onedrive')];
+record('S20e plain sign-ins are taken over at the next worker start, sync on or off, and stay usable',
+  showsSecret(raw).length === 0 &&
+    readBack[0] === 'dav-secret-2' && ['dropbox', 'onedrive'].every((id, i) =>
+    Object.entries(PLAIN_TOKENS[id]).every(([k, v]) => readBack[i + 1]?.[k] === v)),
+  `shown=${showsSecret(raw).join() || 'none'} read back=${readBack.map((r) => !!r).join()}`);
+
+// The same with IndexedDB failing halfway: the plain sign-in must stay until
+// its replacement stands, and sync goes on with it.
+const breakIndexedDb = (on) => worker().evaluate((on) => {
+  if (on) {
+    self.__open = IDBFactory.prototype.open;
+    IDBFactory.prototype.open = function () { throw new DOMException('Internal error', 'UnknownError'); };
+  } else IDBFactory.prototype.open = self.__open;
+}, on);
+await setState(ops, { local: plainLocal });
+await drainEngine({ empty: false });
+await forgetKey();
+await breakIndexedDb(true);
+await ops.evaluate(() => chrome.storage.local.set({ syncProvider: 'webdav' }));
+vaultSeen.length = 0;
+await syncNow();
+const half = await localState(ops);
+const usedMeanwhile = vaultSeen.length > 0 && vaultSeen.every((r) => r.auth === auth('dav-secret-2'));
+await breakIndexedDb(false);
+await syncNow();
+raw = JSON.stringify((await localState(ops)).webdavConfig);
+record('S20f an interrupted takeover loses nothing and is finished later',
+  half.webdavConfig?.appPassword === 'dav-secret-2' && usedMeanwhile && showsSecret(raw).length === 0 &&
+    (await readSecret('webdav')) === 'dav-secret-2',
+  `kept meanwhile=${half.webdavConfig?.appPassword === 'dav-secret-2'} used meanwhile=${usedMeanwhile} finished=${showsSecret(raw).length === 0}`);
+
+// IndexedDB fails for a moment, with an encrypted sign-in stored.
+const sealedNow = JSON.stringify((await localState(ops)).webdavConfig);
+await breakIndexedDb(true);
+vaultSeen.length = 0;
+await syncNow();
+const duringError = await localState(ops);
+const sentDuring = vaultSeen.length;
+await breakIndexedDb(false);
+await syncNow();
+store = await readStorage(ops);
+record('S20g a passing IndexedDB error sends nothing, throws nothing away, and is over by itself',
+  sentDuring === 0 && JSON.stringify(duringError.webdavConfig) === sealedNow && !!duringError.syncLastError &&
+    !/connect again/i.test(duringError.syncLastError) &&
+    vaultSeen.length > 0 && vaultSeen.every((r) => r.auth === auth('dav-secret-2')) && !store.local.syncLastError,
+  `sent=${sentDuring} during=${JSON.stringify(duringError.syncLastError)} after=${store.local.syncLastError} requests after=${vaultSeen.length}`);
+
+// The key is gone, or the stored data is damaged: say so, send nothing.
+async function whenUnreadable() {
+  vaultSeen.length = 0;
+  await syncNow();
+  const text = await connectionText(); // loading the page asks for a sync, too
+  const local = await localState(ops);
+  return {
+    sent: vaultSeen.length, text, url: local.url, provider: local.syncProvider, kept: !!local.webdavConfig,
+    keys: (await keyFacts())?.count || 0, button: !!(await ops.$(disconnectButton('WebDAV'))),
+  };
+}
+const saysReconnect = (s) => s.sent === 0 && /not connected/i.test(s.text) && /enter your server details/i.test(s.text) &&
+  s.url === 'https://vault.example/' && s.provider === 'webdav' && s.kept && s.button;
+await forgetKey();
+const noKey = await whenUnreadable();
+const backAgain = await connectVault('dav-secret-1');
+vaultSeen.length = 0;
+await syncNow();
+const worksAgain = vaultSeen.length > 0 && vaultSeen.every((r) => r.auth === auth('dav-secret-1'));
+await ops.evaluate(async () => {
+  const { webdavConfig } = await chrome.storage.local.get('webdavConfig');
+  if (webdavConfig.appPassword.data) webdavConfig.appPassword.data = btoa('x'.repeat(40));
+  await chrome.storage.local.set({ webdavConfig });
+});
+const damaged = await whenUnreadable();
+const backTwice = await connectVault('dav-secret-1');
+vaultSeen.length = 0;
+await syncNow();
+record('S20h with the key gone or the data damaged, the page asks to connect again and nothing is sent',
+  saysReconnect(noKey) && noKey.keys === 0 && saysReconnect(damaged), JSON.stringify({ noKey, damaged }));
+record('S20i connecting again works', backAgain?.ok === true && worksAgain && backTwice?.ok === true &&
+  vaultSeen.length > 0 && vaultSeen.every((r) => r.auth === auth('dav-secret-1')) && !(await localState(ops)).syncLastError,
+  `after a lost key=${worksAgain} after damage=${vaultSeen.length > 0}`);
+
+// A cloud sign-in that is renewed: neither the old nor the new token shows.
+await setState(ops, { local: { url: TARGET, syncProvider: 'dropbox', oauthTokens: { dropbox: PLAIN_TOKENS.dropbox } } });
+await worker().evaluate(() => {
+  self.__realFetch = self.fetch;
+  self.__bearer = [];
+  self.TabSetGoSync.config.dropboxClientId = 'test';
+  self.fetch = async (address, init) => {
+    if (address.includes('oauth2/token')) return new Response(JSON.stringify({ access_token: 'access-secret-2', expires_in: 14400 }));
+    self.__bearer.push(init.headers.Authorization);
+    return new Response('{}', { status: address.includes('download') ? 409 : 200 });
+  };
+});
+await syncNow();
+raw = await rawLocal();
+await restartWorker();
+const renewed = await readSecret('dropbox');
+const rawRestarted = await rawLocal();
+// the restart took the stand-ins with it; what it had sent is gone, the token is not
+record('S20m a renewed cloud token is not readable in storage.local, also after a worker restart',
+  showsSecret(raw).length === 0 && showsSecret(rawRestarted).length === 0 &&
+    renewed?.accessToken === 'access-secret-2' && renewed?.refreshToken === 'refresh-secret-1',
+  `shown=${showsSecret(raw).join() || 'none'} after restart=${showsSecret(rawRestarted).join() || 'none'} readable by the engine=${!!renewed}`);
+
+// Browser sync on, with a WebDAV password and tokens stored too, and an edit.
+await setState(ops, { local: { ...plainLocal, syncProvider: 'browser', syncOptions: true } });
+await ops.evaluate(() => chrome.storage.local.set({ theme: 'dark' }));
+await waitFor('the edit to reach storage.sync', async () => (await readStorage(ops)).sync.syncDoc?.settings?.theme === 'dark');
+const everywhere = {
+  'storage.sync': JSON.stringify((await readStorage(ops)).sync),
+  'the synced file': vaultSeen.map((r) => r.body).join('\n') + vaultFile,
+  'the console': consoleLines.join('\n'),
+};
+const leaks = Object.entries(everywhere).filter(([, text]) => showsSecret(text).length > 0).map(([where]) => where);
+record('S20j no secret reaches storage.sync, the synced file or the console',
+  leaks.length === 0 && consoleLines.length > 0 && vaultFile !== null, `leaks=${leaks.join() || 'none'} console lines=${consoleLines.length}`);
+await setState(ops, { local: { url: TARGET, syncProvider: 'off' } });
+vaultDav.close();
+
 // --- Scenario 14: the cloud sign-in's browser API is there
 const redirectUrl = await worker().evaluate(() =>
   (chrome.identity ? chrome.identity.getRedirectURL('dropbox') : 'no chrome.identity'));
@@ -1255,7 +1518,9 @@ await waitFor('the install-time initial settings of the copy',
 
 // S11b: this machine is new; the person's WebDAV file has their address, saved
 // long before this install.
+const fileAuth = []; // the Authorization header of each request
 const files = createServer((req, res) => {
+  fileAuth.push(req.headers.authorization);
   const chunks = [];
   req.on('data', (c) => chunks.push(c));
   req.on('end', () => {
@@ -1267,7 +1532,7 @@ let remoteFile = JSON.stringify({
   version: 1, updatedAt: 1000, settings: { url: 'https://mine.example/' }, stamps: { url: 1000 },
 });
 await new Promise((r) => files.listen(0, '127.0.0.1', r));
-const fileConfig = { baseUrl: `http://127.0.0.1:${files.address().port}/sync`, username: 'u', appPassword: 'p' };
+const fileConfig = { baseUrl: `http://127.0.0.1:${files.address().port}/sync`, username: 'u', appPassword: 'update-secret-9' };
 const connected = await inExtension(copyId, (opts) =>
   chrome.runtime.sendMessage({ type: 'tabsetgo-sync-connect', id: 'webdav', opts }), fileConfig);
 let state = await stored(copyId);
@@ -1331,10 +1596,56 @@ state = await updateTo('4.1.0.2', {
     lastInstall: 5, usingStorageApi: true,
   },
 }, 'local');
+fileAuth.length = 0;
+await inExtension(copyId, () => chrome.runtime.sendMessage({ type: 'tabsetgo-sync-now' }));
+state = await stored(copyId);
+const basic = (user, password) => 'Basic ' + Buffer.from(`${user}:${password}`).toString('base64');
 record('S17e an update keeps the WebDAV provider, its sign-in and the address',
   state.local.syncProvider === 'webdav' && state.local.syncOptions === false &&
-    state.local.webdavConfig?.appPassword === 'p' && state.local.url === 'https://mine.example/',
+    state.local.webdavConfig?.baseUrl === fileConfig.baseUrl && state.local.webdavConfig?.username === 'u' &&
+    fileAuth.length > 0 && fileAuth.every((a) => a === basic('u', 'update-secret-9')) &&
+    !state.local.syncLastError && state.local.url === 'https://mine.example/',
   `provider=${state.local.syncProvider} syncOptions=${state.local.syncOptions} local.url=${JSON.stringify(state.local.url)}`);
+
+await waitFor('the plain password to be replaced', async () =>
+  !JSON.stringify((await stored(copyId)).local).includes('update-secret-9'));
+state = await stored(copyId);
+record('S20k after an update from a plain password, storage.local no longer shows it',
+  !JSON.stringify(state).includes('update-secret-9') && !!state.local.webdavConfig?.appPassword,
+  `webdavConfig=${JSON.stringify(state.local.webdavConfig)}`);
+
+// A private window has the same storage.local but an IndexedDB of its own, so
+// it finds no key there. It must not take the key for lost, nor make one.
+const extensions = await second.newPage();
+await extensions.goto('chrome://extensions');
+await extensions.evaluate(async (id) => {
+  await chrome.developerPrivate.updateProfileConfiguration({ inDeveloperMode: true });
+  await chrome.developerPrivate.updateExtensionConfiguration({ extensionId: id, incognitoAccess: true });
+}, copyId);
+await waitFor('the extension to be allowed in private windows',
+  () => inExtension(copyId, () => chrome.extension.isAllowedIncognitoAccess()));
+const sealedBefore = (await stored(copyId)).local.webdavConfig;
+await inExtension(copyId, (url) => { chrome.windows.create({ incognito: true, url }); }, `chrome-extension://${copyId}/options.html`);
+const privatePage = await waitFor('the private window', async () => second.pages().find((p) => p.url().endsWith('/options.html')));
+await waitFor('the private options page to answer', () => privatePage.evaluate(() =>
+  !!document.querySelector('.sync-connection')?.textContent));
+const inPrivate = await privatePage.evaluate(async () => ({
+  incognito: chrome.extension.inIncognitoContext,
+  text: document.querySelector('.sync-connection').textContent,
+  now: await chrome.runtime.sendMessage({ type: 'tabsetgo-sync-now' }),
+  databases: (await indexedDB.databases()).map((d) => d.name),
+}));
+await privatePage.close();
+await extensions.close();
+fileAuth.length = 0;
+await inExtension(copyId, () => chrome.runtime.sendMessage({ type: 'tabsetgo-sync-now' }));
+state = await stored(copyId);
+record('S20l a private window neither makes a key nor calls the stored sign-in lost',
+  inPrivate.incognito === true && /private window/i.test(inPrivate.text) &&
+    !inPrivate.databases.includes('tabsetgo-secrets') &&
+    JSON.stringify(state.local.webdavConfig) === JSON.stringify(sealedBefore) && !state.local.syncLastError &&
+    fileAuth.length > 0 && fileAuth.every((a) => a === basic('u', 'update-secret-9')),
+  `private: ${JSON.stringify(inPrivate)} error=${state.local.syncLastError}`);
 
 state = await updateTo('4.1.0.3', {
   sync: { ...LEFTOVER, url: 'https://mine.example/', syncDoc: undefined },

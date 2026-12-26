@@ -38,7 +38,7 @@
                     'refreshToken': json.refresh_token || tokens.refreshToken,
                     'expiresAt': Date.now() + (json.expires_in || 3600) * 1000
                 };
-                return NS.oauth.setTokens(ID, next).then(function () {
+                return NS.oauth.setTokens(ID, next, signal).then(function () {
                     return next.accessToken;
                 });
             });
@@ -50,6 +50,9 @@
         'label': 'OneDrive',
 
         'isAvailable': function () {
+            if (NS.secrets.inPrivateWindow()) {
+                return Promise.resolve({ 'ok': false, 'reason': 'not in a private window' });
+            }
             return Promise.resolve(clientId()
                 ? { 'ok': true }
                 : { 'ok': false, 'reason': 'not configured' });
@@ -89,16 +92,16 @@
                     'accessToken': json.access_token,
                     'refreshToken': json.refresh_token || null,
                     'expiresAt': Date.now() + (json.expires_in || 3600) * 1000
-                });
+                }, signal);
             });
         },
 
         'disconnect': function () {
-            return NS.oauth.setTokens(ID, null);
+            return NS.secrets.remove(ID);
         },
 
         'stored': function () {
-            return NS.oauth.getTokens(ID).then(Boolean);
+            return NS.secrets.has(ID);
         },
 
         'pull': function (signal) {
@@ -140,11 +143,7 @@
             if (!clientId()) {
                 return Promise.resolve({ 'connected': false, 'detail': 'Needs a one-time app registration (docs/oauth-setup.md).' });
             }
-            return NS.oauth.getTokens(ID).then(function (tokens) {
-                return tokens
-                    ? { 'connected': true, 'detail': 'Connected to your OneDrive app folder.' }
-                    : { 'connected': false, 'detail': 'Use the Connect account button below.' };
-            });
+            return NS.oauth.connection(ID, 'Connected to your OneDrive app folder.');
         }
     });
 })();

@@ -79,9 +79,10 @@
                             <input type="password" ng-model="webdav.appPassword" placeholder="App password">
                             <button title="Connect WebDAV" ng-click="connectWebdav()">Connect</button>
                             <p class="hint">
-                                Use an app password, not your real password. TabSetGo stores the address, user name and
-                                app password unencrypted in this browser until you disconnect. Use an
-                                <code>https://</code> address: <code>http://</code> sends them unprotected.
+                                Use an app password, not your real password. TabSetGo stores it encrypted in this
+                                browser until you disconnect. The key is in the same browser profile, so someone who
+                                copies the whole profile may get both. Use an <code>https://</code> address:
+                                <code>http://</code> sends your user name and password unprotected.
                             </p>
                         </div>
                         <p class="hint" ng-if="!folderSupported">
@@ -187,7 +188,7 @@
                     <dl>
                         <dt><em>storage</em></dt>
                         <dd>
-                            Keeps your address and settings in this browser, along with the sign-in of a sync provider you connect. With Browser sync turned on, it also keeps your address and settings in your browser account.
+                            Keeps your address and settings in this browser, along with the sign-in of a sync provider you connect (password and tokens encrypted). With Browser sync turned on, it also keeps your address and settings in your browser account.
                         </dd>
                         <dt><em>favicon</em></dt>
                         <dd>

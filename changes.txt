@@ -9,6 +9,9 @@ v4.1.1
    your browser account's storage, also with sync off. Yours are taken over.
  * New: Disconnect, for every sync provider with something stored in this
    browser. The options page also says when a provider isn't connected.
+ * The WebDAV password and cloud sign-ins are now stored encrypted. Yours are
+   taken over. The key is in the same browser profile, so this doesn't protect
+   against someone who copies the whole profile.
  * Opening an app in a new window no longer needs a permission. The optional
    'tabs' permission is gone.
  * New required permission: 'identity', for signing in to Dropbox, OneDrive

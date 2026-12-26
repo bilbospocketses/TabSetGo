@@ -8,9 +8,15 @@
     var NS = self.TabSetGoSync = self.TabSetGoSync || {};
     var FILE = 'tabsetgo-settings.json';
 
+    // All that a request needs. Rejects if the stored password can't be read,
+    // so that nothing is ever sent without it.
     function getConfig() {
-        return chrome.storage.local.get(['webdavConfig']).then(function (items) {
-            return items.webdavConfig || null;
+        return NS.secrets.readWith('webdav').then(function (found) {
+            return found && {
+                'baseUrl': found.along.baseUrl,
+                'username': found.along.username,
+                'appPassword': found.value
+            };
         });
     }
 
@@ -27,8 +33,11 @@
         'label': 'WebDAV',
 
         'isAvailable': function () {
-            return getConfig().then(function (cfg) {
-                return cfg ? { 'ok': true } : { 'ok': false, 'reason': 'not configured' };
+            if (NS.secrets.inPrivateWindow()) {
+                return Promise.resolve({ 'ok': false, 'reason': 'not in a private window' });
+            }
+            return NS.secrets.has('webdav').then(function (yes) {
+                return yes ? { 'ok': true } : { 'ok': false, 'reason': 'not configured' };
             });
         },
 
@@ -51,16 +60,17 @@
                         throw new Error('server responded ' + res.status);
                     }
                     signal.throwIfAborted();
-                    return chrome.storage.local.set({ 'webdavConfig': cfg });
+                    return NS.secrets.write('webdav', cfg.appPassword, signal,
+                        { 'baseUrl': cfg.baseUrl, 'username': cfg.username });
                 });
         },
 
         'disconnect': function () {
-            return chrome.storage.local.remove('webdavConfig');
+            return NS.secrets.remove('webdav');
         },
 
         'stored': function () {
-            return getConfig().then(Boolean);
+            return NS.secrets.has('webdav');
         },
 
         'pull': function (signal) {
@@ -104,6 +114,13 @@
                 return cfg
                     ? { 'connected': true, 'detail': 'Syncing to ' + fileUrl(cfg) }
                     : { 'connected': false, 'detail': 'Enter your server details below.' };
+            }, function (e) {
+                return {
+                    'connected': false,
+                    'detail': e.kind === 'lost'
+                        ? 'The stored password can\'t be read any more. Enter your server details below and click Connect.'
+                        : e.message
+                };
             });
         }
     });

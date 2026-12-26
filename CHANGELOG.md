@@ -41,6 +41,15 @@ Historical release notes prior to this file live in [changes.txt](changes.txt).
 
 ### Changed
 
+- The WebDAV app password and the cloud providers' tokens are stored encrypted
+  (WebCrypto AES-GCM, 256 bit, a fresh IV for each write) in `storage.local`.
+  The key is made in the browser, can't be exported by a script, and is kept in
+  IndexedDB. It is in the same browser profile as the data, so this does not
+  protect against someone who copies the whole profile. Sign-ins stored by
+  earlier versions are taken over at the worker's start. If the key is gone,
+  nothing is sent and the options page asks to connect again.
+- WebDAV and the cloud providers are not used from a private window, which
+  has no access to that key. The normal windows go on syncing.
 - `minimum_chrome_version` is 104, the first version with the `favicon`
   permission.
 - The store zip no longer carries the e2e suite's test provider, the source

@@ -9,7 +9,8 @@ chose, and only there.
 
 ## What is stored on your machine
 
-In your browser's extension storage (`chrome.storage.local`), unencrypted:
+In your browser's extension storage (`chrome.storage.local`). The app password
+and the sign-in tokens are encrypted; everything else is not:
 
 - **Your settings:** your new tab address, the address bar setting, the theme,
   and the built-in Apps page's display settings.
@@ -18,16 +19,28 @@ In your browser's extension storage (`chrome.storage.local`), unencrypted:
 - **Install details:** when the extension was last installed or updated, and
   whether to show the welcome page.
 - **WebDAV, if you connect it:** the server address, your user name, and your
-  app password, until you disconnect.
+  app password (encrypted), until you disconnect.
 - **Dropbox, OneDrive, or Google Drive, if you connect one:** its sign-in
-  tokens, until you disconnect.
+  tokens (encrypted), until you disconnect.
 
 In your browser's other storage for the extension:
 
 - **Synced folder, if you connect one:** a reference to the folder you picked
   (IndexedDB), until you disconnect.
+- **The key for the encrypted sign-ins,** if you connect WebDAV or a cloud
+  provider (IndexedDB). It is made in your browser, scripts can't export it,
+  and it stays when you disconnect.
 - **The theme:** a second copy (`localStorage`), so that pages open in the
   right colors.
+
+**What the encryption does and doesn't do:** a sign-in can't simply be read in
+the extension's storage. But the key lies in the same browser profile as the
+encrypted sign-ins. Someone who copies the whole profile may get both. If the
+key is lost, the options page asks you to connect again.
+
+Versions up to 4.1.0 stored these sign-ins unencrypted. Version 4.1.1 encrypts
+them when it starts. Your browser's own files may keep the old copy for some
+time after that. If that worries you, replace the app password at your server.
 
 **Disconnect** on the options page removes a provider's sign-in, server
 details, or folder reference from this browser. Switching to another provider
@@ -94,4 +107,4 @@ sync sends. It contains no sign-in, server details, or password.
 Questions or concerns: open an issue at
 https://github.com/bilbospocketses/TabSetGo/issues
 
-_Last updated: 2026-12-26 (v4.1.1: what sync stores and sends, Disconnect)_
+_Last updated: 2026-12-26 (v4.1.1: what sync stores and sends, encrypted sign-ins, Disconnect)_

@@ -1,5 +1,6 @@
 /*global self,chrome,crypto,fetch,btoa */
-// Shared OAuth plumbing: PKCE, launchWebAuthFlow, and token storage.
+// Shared OAuth plumbing: PKCE, launchWebAuthFlow, and the tokens (stored
+// encrypted, by secrets.js).
 // launchWebAuthFlow is the one identity API that works identically across
 // Chromium variants (Chrome, Edge, Brave, Opera) - unlike getAuthToken,
 // which is tied to Chrome's Google sign-in.
@@ -77,37 +78,28 @@
         });
     }
 
-    var TOKENS_KEY = 'oauthTokens';
-
     function getTokens(providerId) {
-        return chrome.storage.local.get([TOKENS_KEY]).then(function (items) {
-            return (items[TOKENS_KEY] || {})[providerId] || null;
-        });
+        return NS.secrets.read(providerId);
     }
 
-    // All providers' tokens share one stored object, so writes go one by one:
-    // two at once would each put back what the other had just changed.
-    var lastWrite = Promise.resolve();
-
-    function setTokens(providerId, tokens) {
-        var write = lastWrite.then(function () {
-            return writeTokens(providerId, tokens);
-        });
-        lastWrite = write.catch(function () {});
-        return write;
+    function setTokens(providerId, tokens, signal) {
+        return NS.secrets.write(providerId, tokens, signal);
     }
 
-    function writeTokens(providerId, tokens) {
-        return chrome.storage.local.get([TOKENS_KEY]).then(function (items) {
-            var all = items[TOKENS_KEY] || {};
-            if (tokens) {
-                all[providerId] = tokens;
-            } else {
-                delete all[providerId];
-            }
-            var payload = {};
-            payload[TOKENS_KEY] = all;
-            return chrome.storage.local.set(payload);
+    // What a cloud provider's status says once it is set up. A sign-in that
+    // can't be decrypted any more counts as none.
+    function connection(providerId, connectedDetail) {
+        return getTokens(providerId).then(function (tokens) {
+            return tokens
+                ? { 'connected': true, 'detail': connectedDetail }
+                : { 'connected': false, 'detail': 'Use the Connect account button below.' };
+        }, function (e) {
+            return {
+                'connected': false,
+                'detail': e.kind === 'lost'
+                    ? 'The stored sign-in can\'t be read any more. Use the Connect account button below.'
+                    : e.message
+            };
         });
     }
 
@@ -121,6 +113,7 @@
         'postForm': postForm,
         'getTokens': getTokens,
         'setTokens': setTokens,
+        'connection': connection,
         'redirectUri': function (providerId) {
             return chrome.identity.getRedirectURL(providerId);
         }

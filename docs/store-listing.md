@@ -64,7 +64,7 @@ And sync isn't limited to Chrome. Pick where your settings go: your browser acco
 TabSetGo is free and open source (MIT): https://github.com/bilbospocketses/TabSetGo
 It is a maintained hard fork of "New Tab Redirect" by Jim Schubert, with attribution — rebuilt to fix the long-standing "extension forgets my URL" bug (upstream issue #235) and the sync-clobber bug (#229).
 
-Every permission is explained on the extension's options page. No data is collected, and we run no servers. With sync off, your settings stay in this browser and the extension contacts no one. With sync on, it sends your settings to the place you chose, and only there. Sign-ins for sync are stored in this browser until you disconnect.
+Every permission is explained on the extension's options page. No data is collected, and we run no servers. With sync off, your settings stay in this browser and the extension contacts no one. With sync on, it sends your settings to the place you chose, and only there. Sign-ins for sync are stored in this browser until you disconnect, with passwords and tokens encrypted.
 ```
 
 The text leaves out the direct Dropbox, OneDrive and Google Drive providers:
@@ -122,7 +122,9 @@ machine. For the "Data usage" checklist that means:
 
 - Tick **Authentication information**. The extension stores the WebDAV user
   name and app password (and cloud sign-in tokens, once those providers are
-  enabled) and sends them to the provider the user chose.
+  enabled) and sends them to the provider the user chose. The password and the
+  tokens are stored encrypted (AES-GCM, 256 bit); the key is in the same
+  browser profile, as PRIVACY.md says.
 - The optional top sites and bookmarks lists are shown on the Apps page and are
   neither stored nor sent. Read the checklist's own wording and decide whether
   they count before you submit.
@@ -145,7 +147,7 @@ zip**: `storage`, `favicon`, `alarms`, `identity`, the host permission
 `storage`:
 
 ```text
-Saves the user's redirect URL and preferences and, if the user connects a sync provider, the sign-in for it.
+Saves the user's redirect URL and preferences and, if the user connects a sync provider, the sign-in for it (password and tokens encrypted).
 ```
 
 `favicon`:
