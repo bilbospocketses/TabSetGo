@@ -58,14 +58,15 @@
         return out;
     }
 
-    function postForm(url, params) {
+    function postForm(url, params, signal) {
         var body = Object.keys(params).map(function (k) {
             return encodeURIComponent(k) + '=' + encodeURIComponent(params[k]);
         }).join('&');
         return fetch(url, {
             'method': 'POST',
             'headers': { 'Content-Type': 'application/x-www-form-urlencoded' },
-            'body': body
+            'body': body,
+            'signal': signal
         }).then(function (res) {
             return res.json().then(function (json) {
                 if (!res.ok) {
@@ -84,7 +85,19 @@
         });
     }
 
+    // All providers' tokens share one stored object, so writes go one by one:
+    // two at once would each put back what the other had just changed.
+    var lastWrite = Promise.resolve();
+
     function setTokens(providerId, tokens) {
+        var write = lastWrite.then(function () {
+            return writeTokens(providerId, tokens);
+        });
+        lastWrite = write.catch(function () {});
+        return write;
+    }
+
+    function writeTokens(providerId, tokens) {
         return chrome.storage.local.get([TOKENS_KEY]).then(function (items) {
             var all = items[TOKENS_KEY] || {};
             if (tokens) {

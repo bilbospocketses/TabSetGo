@@ -15,7 +15,7 @@
         return NS.config.onedriveClientId || '';
     }
 
-    function accessToken() {
+    function accessToken(signal) {
         return NS.oauth.getTokens(ID).then(function (tokens) {
             if (!tokens) {
                 throw new Error('not connected');
@@ -31,7 +31,8 @@
                 'refresh_token': tokens.refreshToken,
                 'client_id': clientId(),
                 'scope': SCOPES
-            }).then(function (json) {
+            }, signal).then(function (json) {
+                signal.throwIfAborted();
                 var next = {
                     'accessToken': json.access_token,
                     'refreshToken': json.refresh_token || tokens.refreshToken,
@@ -54,7 +55,7 @@
                 : { 'ok': false, 'reason': 'not configured' });
         },
 
-        'connect': function () {
+        'connect': function (opts, signal) {
             if (!clientId()) {
                 return Promise.reject(new Error('OneDrive app not configured'));
             }
@@ -80,9 +81,10 @@
                         'redirect_uri': redirectUri,
                         'code_verifier': pkce.verifier,
                         'scope': SCOPES
-                    });
+                    }, signal);
                 });
             }).then(function (json) {
+                signal.throwIfAborted();
                 return NS.oauth.setTokens(ID, {
                     'accessToken': json.access_token,
                     'refreshToken': json.refresh_token || null,
@@ -95,10 +97,15 @@
             return NS.oauth.setTokens(ID, null);
         },
 
-        'pull': function () {
-            return accessToken().then(function (token) {
+        'stored': function () {
+            return NS.oauth.getTokens(ID).then(Boolean);
+        },
+
+        'pull': function (signal) {
+            return accessToken(signal).then(function (token) {
                 return fetch(FILE_URL, {
-                    'headers': { 'Authorization': 'Bearer ' + token }
+                    'headers': { 'Authorization': 'Bearer ' + token },
+                    'signal': signal
                 }).then(function (res) {
                     if (res.status === 404) {
                         return null;
@@ -111,15 +118,16 @@
             });
         },
 
-        'push': function (doc) {
-            return accessToken().then(function (token) {
+        'push': function (doc, signal) {
+            return accessToken(signal).then(function (token) {
                 return fetch(FILE_URL, {
                     'method': 'PUT',
                     'headers': {
                         'Authorization': 'Bearer ' + token,
                         'Content-Type': 'application/json'
                     },
-                    'body': JSON.stringify(doc)
+                    'body': JSON.stringify(doc),
+                    'signal': signal
                 }).then(function (res) {
                     if (!res.ok) {
                         throw new Error('OneDrive upload failed: ' + res.status);
@@ -135,7 +143,7 @@
             return NS.oauth.getTokens(ID).then(function (tokens) {
                 return tokens
                     ? { 'connected': true, 'detail': 'Connected to your OneDrive app folder.' }
-                    : { 'connected': false, 'detail': 'Not connected yet.' };
+                    : { 'connected': false, 'detail': 'Use the Connect account button below.' };
             });
         }
     });

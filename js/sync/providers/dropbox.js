@@ -11,7 +11,7 @@
         return NS.config.dropboxClientId || '';
     }
 
-    function accessToken() {
+    function accessToken(signal) {
         return NS.oauth.getTokens(ID).then(function (tokens) {
             if (!tokens) {
                 throw new Error('not connected');
@@ -26,7 +26,8 @@
                 'grant_type': 'refresh_token',
                 'refresh_token': tokens.refreshToken,
                 'client_id': clientId()
-            }).then(function (json) {
+            }, signal).then(function (json) {
+                signal.throwIfAborted();
                 var next = {
                     'accessToken': json.access_token,
                     'refreshToken': tokens.refreshToken,
@@ -49,7 +50,7 @@
                 : { 'ok': false, 'reason': 'not configured' });
         },
 
-        'connect': function () {
+        'connect': function (opts, signal) {
             if (!clientId()) {
                 return Promise.reject(new Error('Dropbox app not configured'));
             }
@@ -74,9 +75,10 @@
                         'client_id': clientId(),
                         'redirect_uri': redirectUri,
                         'code_verifier': pkce.verifier
-                    });
+                    }, signal);
                 });
             }).then(function (json) {
+                signal.throwIfAborted();
                 return NS.oauth.setTokens(ID, {
                     'accessToken': json.access_token,
                     'refreshToken': json.refresh_token || null,
@@ -89,14 +91,19 @@
             return NS.oauth.setTokens(ID, null);
         },
 
-        'pull': function () {
-            return accessToken().then(function (token) {
+        'stored': function () {
+            return NS.oauth.getTokens(ID).then(Boolean);
+        },
+
+        'pull': function (signal) {
+            return accessToken(signal).then(function (token) {
                 return fetch('https://content.dropboxapi.com/2/files/download', {
                     'method': 'POST',
                     'headers': {
                         'Authorization': 'Bearer ' + token,
                         'Dropbox-API-Arg': JSON.stringify({ 'path': FILE })
-                    }
+                    },
+                    'signal': signal
                 }).then(function (res) {
                     if (res.status === 409) {
                         return null;        // path not found: nothing synced yet
@@ -109,8 +116,8 @@
             });
         },
 
-        'push': function (doc) {
-            return accessToken().then(function (token) {
+        'push': function (doc, signal) {
+            return accessToken(signal).then(function (token) {
                 return fetch('https://content.dropboxapi.com/2/files/upload', {
                     'method': 'POST',
                     'headers': {
@@ -118,7 +125,8 @@
                         'Dropbox-API-Arg': JSON.stringify({ 'path': FILE, 'mode': 'overwrite', 'mute': true }),
                         'Content-Type': 'application/octet-stream'
                     },
-                    'body': JSON.stringify(doc)
+                    'body': JSON.stringify(doc),
+                    'signal': signal
                 }).then(function (res) {
                     if (!res.ok) {
                         throw new Error('Dropbox upload failed: ' + res.status);
@@ -134,7 +142,7 @@
             return NS.oauth.getTokens(ID).then(function (tokens) {
                 return tokens
                     ? { 'connected': true, 'detail': 'Connected to your Dropbox app folder.' }
-                    : { 'connected': false, 'detail': 'Not connected yet.' };
+                    : { 'connected': false, 'detail': 'Use the Connect account button below.' };
             });
         }
     });

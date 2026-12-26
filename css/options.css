@@ -305,6 +305,13 @@ a.chip i.fa {
     margin-top: 8px;
 }
 
+.stored-connection {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 6px 0;
+}
+
 .provider-config {
     display: flex;
     flex-wrap: wrap;

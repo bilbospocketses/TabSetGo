@@ -9,6 +9,16 @@
 
     var applying = {};      // keys the engine itself is writing right now
     var pushTimer = null;
+    var requests = {};      // provider id -> AbortController for what it has under way
+
+    // Everything a provider sends carries its signal. While a disconnect runs,
+    // the signal stays aborted, so nothing can start in between either.
+    function signalFor(id) {
+        if (!requests[id]) {
+            requests[id] = new AbortController();
+        }
+        return requests[id].signal;
+    }
 
     // The legacy opt-in flag maps onto the browser provider; every other
     // provider (or none) keeps syncOptions false so the 4.0.x background
@@ -68,17 +78,38 @@
         });
     }
 
-    function pushNow() {
+    // Runs `work(provider, signal)` with the active provider, if there is one,
+    // and records an error. What fails because the person disconnected in the
+    // middle of it is no error.
+    function withActiveProvider(work) {
         return activeProvider().then(function (provider) {
             if (!provider) {
                 return;
             }
-            return currentDoc().then(function (doc) {
-                return provider.push(doc);
-            }).then(function () {
-                return chrome.storage.local.set({ 'syncLastPush': Date.now(), 'syncLastError': null });
+            var signal = signalFor(provider.id);
+            return Promise.resolve().then(function () {
+                signal.throwIfAborted();
+                return work(provider, signal);
+            }).catch(function (e) {
+                return chrome.storage.local.get(['syncProvider']).then(function (items) {
+                    if (!signal.aborted && items.syncProvider === provider.id) {
+                        return recordError(e);
+                    }
+                });
             });
         }).catch(recordError);
+    }
+
+    function pushNow() {
+        return withActiveProvider(function (provider, signal) {
+            return currentDoc().then(function (doc) {
+                signal.throwIfAborted();
+                return provider.push(doc, signal);
+            }).then(function () {
+                signal.throwIfAborted();
+                return chrome.storage.local.set({ 'syncLastPush': Date.now(), 'syncLastError': null });
+            });
+        });
     }
 
     function schedulePush() {
@@ -101,17 +132,16 @@
     }
 
     function pullNow() {
-        return activeProvider().then(function (provider) {
-            if (!provider) {
-                return;
-            }
-            return provider.pull().then(function (remote) {
+        return withActiveProvider(function (provider, signal) {
+            return provider.pull(signal).then(function (remote) {
+                signal.throwIfAborted();
                 var done = chrome.storage.local.set({ 'syncLastPull': Date.now(), 'syncLastError': null });
                 if (!remote) {
                     // nothing remote yet: seed it with our state
                     return done.then(pushNow);
                 }
                 return done.then(currentDoc).then(function (local) {
+                    signal.throwIfAborted();
                     var m = NS.doc.merge(local, remote);
                     var applyKeys = Object.keys(m.applyLocal);
                     var toSet = { 'syncStamps': m.stamps };
@@ -126,7 +156,7 @@
                     });
                 });
             });
-        }).catch(recordError);
+        });
     }
 
     // Import deliberately wins everywhere: imported keys get stamp = now.
@@ -167,22 +197,86 @@
         });
     }
 
+    // Connect stores the sign-in, then turns the provider on, unless the person
+    // disconnected it in the meantime.
+    function connect(id, opts) {
+        var provider = NS.providers.get(id);
+        if (!provider) {
+            return Promise.reject(new Error('unknown provider: ' + id));
+        }
+        var signal = signalFor(id);
+        return provider.connect(opts, signal).then(function () {
+            signal.throwIfAborted();
+            return setProvider(id);
+        });
+    }
+
+    // Forget what a provider has stored on this machine, whether it is the
+    // active one or not: a WebDAV password outlives a change of provider. Only
+    // the active provider's disconnect turns sync off. Its requests under way
+    // are cut off, and once this resolves it sends nothing more.
+    function disconnect(id) {
+        var provider = NS.providers.get(id);
+        if (!provider) {
+            return Promise.reject(new Error('unknown provider: ' + id));
+        }
+        signalFor(id);
+        requests[id].abort();
+        return ensureMigrated().then(function () {
+            return chrome.storage.local.get(['syncProvider']);
+        }).then(function (items) {
+            if (items.syncProvider === id) {
+                return chrome.storage.local.set({
+                    'syncProvider': 'off',
+                    'syncOptions': false,
+                    'syncLastPush': null,
+                    'syncLastPull': null,
+                    'syncLastError': null
+                });
+            }
+        }).then(function () {
+            return provider.disconnect();
+        }).finally(function () {
+            delete requests[id];
+        });
+    }
+
+    // The providers that have something stored on this machine to remove. One
+    // that can't tell must not hide the others.
+    function storedConnections() {
+        return Promise.all(NS.providers.list().map(function (p) {
+            var stored = p.stored ? p.stored().catch(function () { return false; }) : Promise.resolve(false);
+            return stored.then(function (yes) {
+                return yes ? { 'id': p.id, 'label': p.label } : null;
+            });
+        })).then(function (list) {
+            return list.filter(Boolean);
+        });
+    }
+
     function status() {
         return ensureMigrated().then(function () {
-            return chrome.storage.local.get(['syncProvider', 'syncLastPush', 'syncLastPull', 'syncLastError']);
-        }).then(function (items) {
+            return Promise.all([
+                chrome.storage.local.get(['syncProvider', 'syncLastPush', 'syncLastPull', 'syncLastError']),
+                storedConnections()
+            ]);
+        }).then(function (results) {
+            var items = results[0];
             var id = items.syncProvider || 'off';
             var provider = id === 'off' ? null : NS.providers.get(id);
             var base = {
                 'provider': id,
                 'lastPush': items.syncLastPush || null,
                 'lastPull': items.syncLastPull || null,
-                'lastError': items.syncLastError || null
+                'lastError': items.syncLastError || null,
+                'stored': results[1]
             };
             if (!provider) {
                 return base;
             }
-            return provider.status().then(function (s) {
+            return provider.status().catch(function (e) {
+                return { 'connected': false, 'detail': String((e && e.message) || e) };
+            }).then(function (s) {
                 base.detail = s.detail;
                 base.connected = s.connected;
                 return base;
@@ -232,11 +326,8 @@
             return true;
         }
         if (msg.type === 'tabsetgo-sync-connect') {
-            var target = NS.providers.get(msg.id);
-            (target ? target.connect(msg.opts) : Promise.reject(new Error('unknown provider: ' + msg.id)))
-                .then(function () { return setProvider(msg.id); })
-                .then(function () { sendResponse({ 'ok': true }); },
-                    function (e) { sendResponse({ 'ok': false, 'error': String((e && e.message) || e) }); });
+            connect(msg.id, msg.opts).then(function () { sendResponse({ 'ok': true }); },
+                function (e) { sendResponse({ 'ok': false, 'error': String((e && e.message) || e) }); });
             return true;
         }
         if (msg.type === 'tabsetgo-sync-list') {
@@ -250,11 +341,8 @@
             return true;
         }
         if (msg.type === 'tabsetgo-sync-disconnect') {
-            var current = NS.providers.get(msg.id);
-            (current ? current.disconnect() : Promise.resolve())
-                .then(function () { return setProvider('off'); })
-                .then(function () { sendResponse({ 'ok': true }); },
-                    function (e) { sendResponse({ 'ok': false, 'error': String((e && e.message) || e) }); });
+            disconnect(msg.id).then(function () { sendResponse({ 'ok': true }); },
+                function (e) { sendResponse({ 'ok': false, 'error': String((e && e.message) || e) }); });
             return true;
         }
         return false;

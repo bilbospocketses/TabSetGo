@@ -57,11 +57,10 @@ async function saveInitial() {
     options["usingStorageApi"] = true;
     options["showWelcome"] = true;
 
-    if (!options.url) {
-        log("Using default apps page");
-        // an empty url selects the built-in apps page
-        options.url = "";
-    }
+    // No url is written: an absent url already shows the built-in apps page,
+    // while "" means the person chose that page (redirect.js heals the first
+    // and never the second). A stamped "" from here would also win over the
+    // address in a sync provider this machine is connected to later.
 
     options["lastInstall"] = +new Date();
 
@@ -110,8 +109,12 @@ chrome.runtime.onInstalled.addListener(function (details) {
 
                 var options = {};
 
-                // user previously installed on another machine, either sync or do initial setup
-                if (query["syncOptions"]) {
+                // A fresh install restores what browser sync brought from
+                // another machine. An update never does: this machine has its
+                // own settings by then, and sync.syncOptions stays true for
+                // good once browser sync was ever on, so restoring here put an
+                // old address back and turned sync on again.
+                if (details.reason === "install" && query["syncOptions"]) {
                     log("saving sync option setup");
                     allOptions.forEach(function (elem) {
                         options[elem] = query[elem];

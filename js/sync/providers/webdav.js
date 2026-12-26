@@ -32,7 +32,7 @@
             });
         },
 
-        'connect': function (opts) {
+        'connect': function (opts, signal) {
             if (!opts || !opts.baseUrl) {
                 return Promise.reject(new Error('a WebDAV folder URL is required'));
             }
@@ -42,7 +42,7 @@
                 'appPassword': opts.appPassword || ''
             };
             // Probe: 404 is fine (no file yet); auth errors are not.
-            return fetch(fileUrl(cfg), { 'method': 'GET', 'headers': authHeaders(cfg) })
+            return fetch(fileUrl(cfg), { 'method': 'GET', 'headers': authHeaders(cfg), 'signal': signal })
                 .then(function (res) {
                     if (res.status === 401 || res.status === 403) {
                         throw new Error('authentication failed (' + res.status + ')');
@@ -50,6 +50,7 @@
                     if (!res.ok && res.status !== 404) {
                         throw new Error('server responded ' + res.status);
                     }
+                    signal.throwIfAborted();
                     return chrome.storage.local.set({ 'webdavConfig': cfg });
                 });
         },
@@ -58,12 +59,16 @@
             return chrome.storage.local.remove('webdavConfig');
         },
 
-        'pull': function () {
+        'stored': function () {
+            return getConfig().then(Boolean);
+        },
+
+        'pull': function (signal) {
             return getConfig().then(function (cfg) {
                 if (!cfg) {
                     return null;
                 }
-                return fetch(fileUrl(cfg), { 'method': 'GET', 'headers': authHeaders(cfg) })
+                return fetch(fileUrl(cfg), { 'method': 'GET', 'headers': authHeaders(cfg), 'signal': signal })
                     .then(function (res) {
                         if (res.status === 404) {
                             return null;
@@ -76,7 +81,7 @@
             });
         },
 
-        'push': function (doc) {
+        'push': function (doc, signal) {
             return getConfig().then(function (cfg) {
                 if (!cfg) {
                     throw new Error('WebDAV is not configured');
@@ -84,7 +89,8 @@
                 return fetch(fileUrl(cfg), {
                     'method': 'PUT',
                     'headers': Object.assign({ 'Content-Type': 'application/json' }, authHeaders(cfg)),
-                    'body': JSON.stringify(doc)
+                    'body': JSON.stringify(doc),
+                    'signal': signal
                 }).then(function (res) {
                     if (!res.ok) {
                         throw new Error('WebDAV PUT failed: ' + res.status);

@@ -34,8 +34,17 @@
                 return $q.when(chrome.runtime.sendMessage(message).catch(function () { return null; }));
             }
 
+            // Three separate lines, so that none hides another: whether the
+            // chosen provider is connected, how the last sync went, and which
+            // providers have something stored here to remove.
+            $scope.storedConnections = [];
+
             function refreshSyncStatus() {
                 return sendSync({ 'type': 'tabsetgo-sync-status' }).then(function (s) {
+                    $scope.storedConnections = (s && s.stored) || [];
+                    $scope.syncConnectionText = (s && s.detail)
+                        ? (s.connected ? '' : 'Not connected. ') + s.detail
+                        : '';
                     if (!s || s.error) {
                         $scope.syncStatusText = '';
                     } else if (s.lastError) {
@@ -74,6 +83,7 @@
                         $scope.providerChoice = result.syncProvider || 'off';
                         $scope.url = result.url;
                         $scope.alwaysTabUpdate = result['always-tab-update'];
+                        $scope.valuesLoaded = true;
                         return refreshSyncStatus();
                     })
                     .then(refreshProviderAvailability);
@@ -92,7 +102,10 @@
 
             $scope.save = function () {
                 var options = {
-                    'url': $scope.url,
+                    // An empty field means the apps page, and storage drops an
+                    // undefined value, so it is written as "". Before the
+                    // stored url is on the page, leave it as it is.
+                    'url': $scope.valuesLoaded ? ($scope.url || '') : $scope.url,
                     'always-tab-update': $scope.alwaysTabUpdate
                 };
                 // storage.local is the source of truth; the sync engine
@@ -128,6 +141,17 @@
 
             $scope.syncNow = function () {
                 sendSync({ 'type': 'tabsetgo-sync-now' }).then(loadValues);
+            };
+
+            $scope.disconnect = function (id) {
+                sendSync({ 'type': 'tabsetgo-sync-disconnect', 'id': id }).then(function (res) {
+                    return loadValues().then(function () {
+                        if (!res || !res.ok) {
+                            $scope.syncStatusText = 'Disconnect failed: ' +
+                                ((res && res.error) || 'the extension did not answer');
+                        }
+                    });
+                });
             };
 
             function storeFolderHandle(handle) {
@@ -290,6 +314,9 @@
                 getPermissions();
             });
 
+            // Not after the sync below: Disconnect must be there even while a
+            // server keeps that sync waiting.
+            refreshSyncStatus();
             getOptions();
             getPermissions();
         }

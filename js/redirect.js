@@ -25,6 +25,12 @@
                 return redirect(items.url, items);
             }
 
+            // An empty url is a choice: the person cleared the address to get
+            // the apps page. Only a url that isn't there at all is a lost one.
+            if (items.url !== undefined) {
+                return angular.resumeBootstrap();
+            }
+
             // The local copy of the url can be lost (interrupted writes, missed
             // service worker events, reinstalls) while the synced copy survives.
             // Chrome doesn't fire onChanged for same-value writes, so the

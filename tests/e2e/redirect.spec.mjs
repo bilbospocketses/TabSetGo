@@ -11,6 +11,9 @@
 // any healthy time, and a guard that trips prints HUNG and names what it
 // waited on. The one fixed window left is S4a's, an absence check (see there).
 import { chromium } from 'playwright';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const EXT_PATH = fileURLToPath(new URL('../..', import.meta.url));
@@ -93,7 +96,9 @@ async function launch() {
   if (!(await sw.evaluate(() => chrome.alarms.clear('tabsetgo-sync')))) {
     throw new Error("the engine's 'tabsetgo-sync' alarm was not found to clear");
   }
-  return { context, extId };
+  // What the install itself stored, before any scenario writes.
+  const installed = await sw.evaluate(() => chrome.storage.local.get(null));
+  return { context, extId, installed };
 }
 
 // Run storage ops from an extension page (has chrome.storage access).
@@ -267,7 +272,7 @@ async function localState(page) {
   return page.evaluate(() => chrome.storage.local.get(null));
 }
 
-const { context, extId } = await launch();
+const { context, extId, installed } = await launch();
 console.log(`Extension loaded: ${extId}`);
 const ops = await storagePage(context, extId);
 
@@ -628,7 +633,529 @@ const pkce = await worker().evaluate(async () => {
 record('S9b PKCE S256 challenge matches known vector',
   pkce === 'n4bQgYhMfWWaL-qgxVrQFaO_TxsrC4Is0V1sFbDwCgg', `challenge=${pkce}`);
 
+// --- Scenario 10: an address left empty on purpose stays empty; only a lost
+// one is healed (Scenario 1 is the lost one)
+const appsPage = `chrome-extension://${extId}/main.html`;
+await setState(ops, { sync: { url: TARGET }, local: { url: '', syncOptions: false } });
+url = await openNewTab(context, extId);
+store = await readStorage(ops);
+record('S10a an empty address opens the Apps page, never an old synced address',
+  url === appsPage && store.local.url === '',
+  `landed on ${url} local.url=${JSON.stringify(store.local.url)}`);
+
+// The toast is the page's own sign that a Save was written. It shows for 3.5 s,
+// so catch it as it appears, not by polling.
+async function saveAndSettle(page) {
+  await page.evaluate(() => {
+    const toast = document.querySelector('.saved');
+    window.__saved = new Promise((resolve) => {
+      new MutationObserver((_, observer) => {
+        if (toast.classList.contains('show-saved')) { observer.disconnect(); resolve(true); }
+      }).observe(toast, { attributes: true, attributeFilter: ['class'] });
+    });
+  });
+  await page.click('button[title="Save"]');
+  return waitFor('the "Options saved!" toast', () => page.evaluate(() => window.__saved));
+}
+
+await setState(ops, { sync: { url: TARGET } }); // local.url absent, sync off
+await ops.reload();
+await optionsReady(ops, '');
+await saveAndSettle(ops);
+store = await readStorage(ops);
+url = await openNewTab(context, extId);
+record('S10b saving an empty address stores the choice',
+  store.local.url === '' && url === appsPage,
+  `local.url=${JSON.stringify(store.local.url)} landed on ${url}`);
+
+// A WebDAV server that can hold its answers back, for the states in between.
+const slowRequests = []; // { method, closed } in order of arrival
+const held = [];
+let hold = false;
+let slowFile = null;
+const slowDav = createServer((req, res) => {
+  const entry = { method: req.method, closed: false };
+  slowRequests.push(entry);
+  res.on('close', () => { entry.closed = !res.writableEnded; });
+  const chunks = [];
+  req.on('data', (c) => chunks.push(c));
+  req.on('end', () => {
+    const answer = () => {
+      if (req.method === 'PUT') { slowFile = Buffer.concat(chunks).toString('utf8'); res.statusCode = 201; res.end(); }
+      else if (slowFile === null) { res.statusCode = 404; res.end(); }
+      else { res.statusCode = 200; res.end(slowFile); }
+    };
+    if (hold) held.push(answer); else answer();
+  });
+});
+await new Promise((r) => slowDav.listen(0, '127.0.0.1', r));
+const slowConfig = { baseUrl: `http://127.0.0.1:${slowDav.address().port}/sync`, username: 'u', appPassword: 'secret' };
+function release() {
+  hold = false;
+  held.splice(0).forEach((answer) => answer());
+}
+
+// The options page asks for a sync before it shows the stored address. A Save
+// pressed while that sync still hangs must not store the empty field.
+await setState(ops, { local: { url: TARGET, syncProvider: 'off', webdavConfig: slowConfig } });
+await drainEngine({ empty: false });
+await ops.evaluate(() => chrome.storage.local.set({ syncProvider: 'webdav' }));
+hold = true;
+await ops.reload();
+await waitFor('the page to ask the WebDAV server for the settings', async () => held.length > 0);
+await saveAndSettle(ops);
+store = await readStorage(ops);
+record('S10c a Save before the page has loaded keeps the stored address',
+  store.local.url === TARGET, `local.url=${JSON.stringify(store.local.url)}`);
+release();
+await optionsReady(ops, TARGET);
+
+// --- Scenario 11: a fresh install stores no address of its own (S11b, in the
+// second browser below, is what a stored one would do)
+record('S11a a fresh install leaves the address unset, not empty',
+  !('url' in installed), `local=${JSON.stringify(installed)}`);
+
+// --- Scenario 12: the Apps page's settings live in storage.local
+const OLD_APPS = {
+  'ntr.enable_top': false, 'ntr.enable_bookmarks': false,
+  'ntr.bookmark_count': 7, 'ntr.top_count': 6,
+};
+async function openAppsPage(init) {
+  const page = await context.newPage();
+  if (init) await page.addInitScript(init);
+  await page.goto(appsPage);
+  return page;
+}
+// The page shows its defaults (10) until its stored settings are read, and it
+// sets up its two watches only after that; `ready` says what it must show.
+async function appsShow(page, what, bookmarks, top) {
+  await waitFor(`the Apps page to show ${what}`, () => page.evaluate(([bookmarks, top]) =>
+    document.querySelector('input[ng-model="bookmark_count"]').value === String(bookmarks) &&
+    document.querySelector('input[ng-model="top_count"]').value === String(top), [bookmarks, top]));
+}
+function pick(items) {
+  return Object.fromEntries(Object.entries(items).filter(([k]) => k.startsWith('ntr.')));
+}
+function sameApps(a, b) {
+  return Object.keys(OLD_APPS).every((k) => a[k] === b[k]);
+}
+
+await setState(ops, { sync: OLD_APPS, local: { url: '', syncOptions: false } });
+let apps = await openAppsPage();
+await appsShow(apps, 'the old settings', 7, 6);
+store = await readStorage(ops);
+record('S12a the Apps settings are taken over from sync into local',
+  sameApps(store.local, OLD_APPS) && sameApps(store.sync, OLD_APPS),
+  `local=${JSON.stringify(pick(store.local))}`);
+
+await apps.click('#app-prefs a');
+await apps.evaluate(() => {
+  const scope = angular.element(document.querySelector('[ng-controller]')).scope();
+  // The number fields are disabled without the bookmarks right, which headless
+  // Chromium cannot grant, so the edit goes in through the page's own scope.
+  scope.$apply(() => { scope.bookmark_count = 9; });
+});
+await apps.click('.dialog button.pull-right');
+await waitFor('the Apps settings to be saved', async () => {
+  const s = await readStorage(ops);
+  return s.local['ntr.bookmark_count'] === 9 || s.sync['ntr.bookmark_count'] === 9;
+});
+store = await readStorage(ops);
+record('S12b with sync off the Apps page writes local and leaves storage.sync alone',
+  store.local['ntr.bookmark_count'] === 9 && sameApps(store.sync, OLD_APPS),
+  `local=${store.local['ntr.bookmark_count']} sync=${store.sync['ntr.bookmark_count']}`);
+await apps.close();
+apps = await openAppsPage();
+await appsShow(apps, 'the edited setting', 9, 6);
+store = await readStorage(ops);
+record('S12c the old value does not come back over a later one',
+  store.local['ntr.bookmark_count'] === 9, `local=${store.local['ntr.bookmark_count']}`);
+await apps.close();
+
+await setState(ops, { sync: OLD_APPS, local: { url: '', syncOptions: false, 'ntr.top_count': 12 } });
+apps = await openAppsPage();
+await waitFor('the Apps page to show the old bookmark count', () => apps.evaluate(() =>
+  document.querySelector('input[ng-model="bookmark_count"]').value === '7'));
+store = await readStorage(ops);
+record('S12d a setting local already has is not replaced by the old one',
+  store.local['ntr.top_count'] === 12 && store.local['ntr.bookmark_count'] === 7,
+  `top=${store.local['ntr.top_count']} bookmarks=${store.local['ntr.bookmark_count']}`);
+await apps.close();
+
+// A read of storage.sync that fails: tabs.get of a tab that isn't there answers
+// with chrome.runtime.lastError set, and the page's callback sees just that.
+await setState(ops, { sync: OLD_APPS, local: { url: '', syncOptions: false } });
+apps = await openAppsPage(() => {
+  window.__failedReads = 0;
+  chrome.storage.sync.get = (query, cb) => chrome.tabs.get(2147483646, () => { window.__failedReads++; cb(undefined); });
+});
+await waitFor('the Apps page to ask for the old settings and fail', () => apps.evaluate(() => window.__failedReads > 0));
+// Same page, same storage: a read made now is answered after any write the
+// page's own callback made.
+const afterFailure = await apps.evaluate(() => chrome.storage.local.get(null));
+await apps.close();
+apps = await openAppsPage();
+await appsShow(apps, 'the old settings at the next opening', 7, 6);
+store = await readStorage(ops);
+record('S12e a failed read of sync is tried again at the next opening',
+  Object.keys(pick(afterFailure)).length === 0 && sameApps(store.local, OLD_APPS),
+  `after failure=${JSON.stringify(pick(afterFailure))} next=${JSON.stringify(pick(store.local))}`);
+await apps.close();
+
+// --- Scenario 13: Disconnect, and a connection status nothing hides
+const disconnectButton = (label) => `button[title="Disconnect ${label}"]`;
+async function clickDisconnect(label) {
+  const button = await ops.$(disconnectButton(label));
+  if (!button) return false;
+  await button.click();
+  return true;
+}
+
+// Not the active provider: the password goes, the active provider stays.
+await setState(ops, {
+  local: { url: TARGET, syncProvider: 'browser', syncOptions: true, webdavConfig: slowConfig },
+});
+await ops.reload();
+await optionsReady(ops, TARGET);
+let clicked = await clickDisconnect('WebDAV');
+if (clicked) {
+  await waitFor('the WebDAV button to go once nothing is stored', async () => !(await ops.$(disconnectButton('WebDAV'))));
+}
+store = await readStorage(ops);
+record('S13a Disconnect removes a stored WebDAV password while another provider is active',
+  clicked && !('webdavConfig' in store.local) &&
+    store.local.syncProvider === 'browser' && store.local.syncOptions === true,
+  `button=${clicked} config=${'webdavConfig' in store.local} provider=${store.local.syncProvider}`);
+
+// The active provider, with an edit's debounced push still armed: the edit and
+// the disconnect go out together, then a timer armed after the engine's, with
+// the same delay, marks the moment that push has had its turn.
+slowRequests.length = 0;
+slowFile = null;
+await setState(ops, { local: { url: TARGET, syncProvider: 'off', webdavConfig: slowConfig } });
+await drainEngine({ empty: false });
+await ops.evaluate(() => chrome.runtime.sendMessage({ type: 'tabsetgo-sync-set-provider', id: 'webdav' }));
+const seeded = slowRequests.map((r) => r.method).join();
+await worker().evaluate(() => { self.__pushesDue = new Promise((resolve) => {
+  chrome.storage.onChanged.addListener(function listener(changes, ns) {
+    if (ns !== 'local' || !changes.syncStamps) return;
+    chrome.storage.onChanged.removeListener(listener);
+    const local = chrome.storage.local;
+    const settle = () => local.get(null).then(() => local.get(null));
+    settle().then(() => setTimeout(() => settle().then(settle).then(() => resolve(true)), 2000));
+  });
+}); });
+const reply = await ops.evaluate(async () => {
+  await chrome.storage.local.set({ url: 'https://after.example/' });
+  return chrome.runtime.sendMessage({ type: 'tabsetgo-sync-disconnect', id: 'webdav' });
+});
+const atDisconnect = slowRequests.length;
+await waitFor('the debounced push to have had its turn', () => worker().evaluate(() => self.__pushesDue));
+store = await readStorage(ops);
+record('S13b after a disconnect nothing more is sent, the armed push included',
+  seeded === 'GET,PUT' && reply?.ok === true && slowRequests.length === atDisconnect &&
+    store.local.syncProvider === 'off' && !('webdavConfig' in store.local) && !store.local.syncLastError,
+  `seeded=${seeded} after=${slowRequests.length - atDisconnect} provider=${store.local.syncProvider} error=${store.local.syncLastError}`);
+
+// The server hangs: the button must be there before the page's first sync is
+// answered, and the request under way is cut off, not left to finish.
+await setState(ops, { local: { url: TARGET, syncProvider: 'off', webdavConfig: slowConfig } });
+await drainEngine({ empty: false });
+await ops.evaluate(() => chrome.storage.local.set({ syncProvider: 'webdav' }));
+slowRequests.length = 0;
+hold = true;
+await ops.reload();
+await waitFor('the page to ask the hanging server', async () => held.length > 0);
+await waitFor('the Disconnect button while the server hangs', () => ops.$(disconnectButton('WebDAV')));
+clicked = await clickDisconnect('WebDAV');
+if (clicked) await waitFor('the request to the hanging server to be cut off', async () => slowRequests[0].closed);
+const cutOff = slowRequests[0].closed;
+release();
+await optionsReady(ops, TARGET);
+store = await readStorage(ops);
+record('S13c Disconnect works while the server hangs and cuts off the open request',
+  clicked && cutOff && slowRequests.length === 1 && !('webdavConfig' in store.local) &&
+    store.local.syncProvider === 'off' && !store.local.syncLastError,
+  `button=${clicked} cut off=${cutOff} requests=${slowRequests.length} provider=${store.local.syncProvider} error=${store.local.syncLastError}`);
+slowDav.close();
+
+// A cloud sign-in being renewed while the person disconnects: the late answer
+// must not store the sign-in again, nor go on to send the settings. No client
+// ID ships, so the worker gets one for this row, and a fetch that waits.
+await setState(ops, {
+  local: {
+    url: TARGET, syncProvider: 'dropbox',
+    oauthTokens: { dropbox: { accessToken: 'old', refreshToken: 'r', expiresAt: 1 }, onedrive: { accessToken: 'keep' } },
+  },
+});
+await worker().evaluate(() => {
+  self.__realFetch = self.fetch;
+  self.__asked = [];
+  self.TabSetGoSync.config.dropboxClientId = 'test';
+  self.fetch = (address) => {
+    self.__asked.push(new URL(address).host);
+    return new Promise((resolve) => {
+      self.__answer = () => resolve(new Response(JSON.stringify({ access_token: 'late', expires_in: 1000 })));
+    });
+  };
+});
+await ops.evaluate(() => { window.__synced = chrome.runtime.sendMessage({ type: 'tabsetgo-sync-now' }); });
+await waitFor('the engine to ask for a new Dropbox token', () => worker().evaluate(() => self.__asked.length === 1));
+await ops.evaluate(() => chrome.runtime.sendMessage({ type: 'tabsetgo-sync-disconnect', id: 'dropbox' }));
+await worker().evaluate(async () => {
+  self.__answer();
+  // Past the answer's own chain: json(), then a get and a set of the tokens.
+  for (let i = 0; i < 4; i++) await chrome.storage.local.get(null);
+});
+const asked = await worker().evaluate(() => {
+  self.fetch = self.__realFetch;
+  self.TabSetGoSync.config.dropboxClientId = '';
+  if (self.__asked.length > 1) self.__answer(); // let the stray request end
+  return self.__asked;
+});
+store = await readStorage(ops);
+record('S13d a sign-in renewed during a disconnect is not stored again',
+  !store.local.oauthTokens?.dropbox && store.local.oauthTokens?.onedrive?.accessToken === 'keep' &&
+    asked.join() === 'api.dropboxapi.com',
+  `tokens=${JSON.stringify(store.local.oauthTokens)} asked=${asked.join()}`);
+
+// The stored folder is a handle in IndexedDB. The picker needs a person, so the
+// handle here is the extension's own private folder, which is the same type.
+await setState(ops, { local: { url: TARGET, syncProvider: 'off' } });
+const folderHandle = (put) => ops.evaluate((put) => new Promise((resolve, reject) => {
+  navigator.storage.getDirectory().then((dir) => {
+    const open = indexedDB.open('tabsetgo-sync', 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('handles');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const tx = open.result.transaction('handles', 'readwrite');
+      const handles = tx.objectStore('handles');
+      if (put) handles.put(dir, 'folder');
+      const read = handles.get('folder');
+      tx.oncomplete = () => { open.result.close(); resolve(!!read.result); };
+      tx.onerror = () => reject(tx.error);
+    };
+  }, reject);
+}), put);
+await folderHandle(true);
+await ops.reload();
+await optionsReady(ops, TARGET);
+clicked = await clickDisconnect('Synced folder');
+if (clicked) {
+  await waitFor('the folder button to go once nothing is stored', async () => !(await ops.$(disconnectButton('Synced folder'))));
+}
+record('S13e Disconnect forgets the synced folder, also while sync is off',
+  clicked && !(await folderHandle(false)), `button=${clicked} handle left=${await folderHandle(false)}`);
+
+// A provider picked but never connected, with an error and a sync time left
+// from before: both may show, neither may hide "not connected".
+await setState(ops, {
+  local: { url: TARGET, syncProvider: 'webdav', syncLastError: 'boom', syncLastPull: 1700000000000 },
+});
+await ops.reload();
+await optionsReady(ops, TARGET);
+const card = await ops.evaluate(() => document.querySelector('.provider-list').closest('.setting-card').innerText);
+record('S13f "Not connected" shows next to an old error',
+  /not connected/i.test(card) && card.includes('boom'), JSON.stringify(card.split('\n').filter((l) => /connected|boom/i.test(l))));
+await setState(ops, { local: { url: TARGET, syncProvider: 'off' } });
+
+// --- Scenario 14: the cloud sign-in's browser API is there
+const redirectUrl = await worker().evaluate(() =>
+  (chrome.identity ? chrome.identity.getRedirectURL('dropbox') : 'no chrome.identity'));
+record('S14 chrome.identity answers with the sign-in redirect address',
+  redirectUrl === `https://${extId}.chromiumapp.org/dropbox`, redirectUrl);
+
+// --- Scenario 15: "Open in a new window" needs no optional right
+await setState(ops, { local: { url: '', syncOptions: false } });
+apps = await openAppsPage();
+await waitFor('the Apps page to render', () => apps.evaluate(() => !document.querySelector('[ng-cloak]')));
+// The apps list needs the management right, which headless Chromium cannot
+// grant, so the row renders the page's own app tile for a made-up app.
+await apps.evaluate((appLaunchUrl) => {
+  angular.element(document.body).injector().invoke(['$compile', '$rootScope', ($compile, $rootScope) => {
+    const scope = $rootScope.$new();
+    scope.app = { id: 'x', name: 'Example', type: 'hosted_app', appLaunchUrl, icons: [] };
+    scope.permissions = {};
+    const tile = $compile('<div id="tile"><chrome-app app="app" permissions="permissions"></chrome-app></div>')(scope);
+    angular.element(document.body).append(tile);
+    scope.$digest();
+  }]);
+}, `chrome-extension://${extId}/changes.txt`);
+await waitFor('the app tile to render', () => apps.$('#tile [chrome-new-tab]'));
+const rights = await ops.evaluate(() => chrome.permissions.getAll());
+const windowLink = await apps.$('#tile [chrome-new-window]');
+let windows = null;
+if (windowLink) {
+  const opened = context.waitForEvent('page', { timeout: HANG_MS }).catch(() => { hung('the new window'); return null; });
+  await windowLink.evaluate((el) => el.click()); // the links show on hover only
+  const page = await opened;
+  windows = await ops.evaluate(() => chrome.windows.getAll({ populate: true }).then((all) => all.map((w) => w.tabs.length)));
+  if (page) await page.close();
+}
+const optional = await ops.evaluate(() => chrome.runtime.getManifest().optional_permissions);
+record('S15 "Open in a new window" works without the tabs right',
+  !!windows && windows.length === 2 && windows.includes(1) &&
+    !rights.permissions.includes('tabs') && !optional.includes('tabs'),
+  `link=${!!windowLink} tabs per window=${JSON.stringify(windows)} optional=${optional.join()}`);
+await apps.close();
+
+// --- Scenario 16: the welcome page asks for nothing that isn't there
+const welcome = await context.newPage();
+await welcome.goto(`chrome-extension://${extId}/welcome.html`);
+const missing = await welcome.evaluate(async () => {
+  const names = preloadImages.map((name) => 'images/screenshots/' + name);
+  const found = await Promise.all(names.map((name) => fetch(name).then((r) => r.ok, () => false)));
+  return names.filter((_, i) => !found[i]);
+});
+record('S16a every picture the welcome page preloads is in the package', missing.length === 0, `missing=${missing.join() || 'none'}`);
+const extensionsTab = context.waitForEvent('page', { timeout: HANG_MS }).catch(() => { hung('the extensions tab'); return null; });
+await welcome.evaluate(() => [...document.querySelectorAll('#faq_page a')].find((a) => a.textContent.includes('chrome://extensions')).click());
+const extensionsPage = await extensionsTab;
+const asksFor = await welcome.evaluate(() =>
+  [...document.querySelectorAll('#faq_page a[href^="chrome:"]')].map((a) => a.getAttribute('href')));
+record('S16b the FAQ link opens the extensions page by its own address',
+  !!extensionsPage && asksFor.length > 0 && asksFor.every((href) => /^chrome:\/\/extensions\/?$/.test(href)),
+  `links=${asksFor.join()} opened=${extensionsPage && extensionsPage.url()}`);
+if (extensionsPage) await extensionsPage.close();
+await welcome.close();
+
 await context.close();
+
+// --- Scenario 17: a real update. Loading a copy of the extension with a raised
+// version over the older one makes Chromium fire onInstalled with reason
+// "update". (--load-extension can't: it reports "install" at every start.)
+const work = mkdtempSync(join(tmpdir(), 'tabsetgo-e2e-'));
+const copy = join(work, 'extension');
+for (const item of ['manifest.json', 'main.html', 'options.html', 'welcome.html', 'changes.txt', 'css', 'fonts', 'images', 'js']) {
+  cpSync(join(EXT_PATH, item), join(copy, item), { recursive: true });
+}
+const shipped = JSON.parse(readFileSync(join(copy, 'manifest.json'), 'utf8'));
+const second = await chromium.launchPersistentContext(join(work, 'profile'), {
+  channel: 'chromium',
+  headless: true,
+  ignoreDefaultArgs: ['--disable-extensions'],
+  args: ['--enable-unsafe-extension-debugging'],
+});
+second.setDefaultTimeout(HANG_MS);
+second.setDefaultNavigationTimeout(HANG_MS);
+const cdp = await second.browser().newBrowserCDPSession();
+async function loadVersion(version, extraRights = []) {
+  writeFileSync(join(copy, 'manifest.json'),
+    JSON.stringify({ ...shipped, version, permissions: [...shipped.permissions, ...extraRights] }));
+  return (await cdp.send('Extensions.loadUnpacked', { path: copy })).id;
+}
+// Extension pages close when their extension is updated, so each step opens
+// its own. changes.txt runs no script; options.html is only for its storage.
+async function inExtension(id, fn, arg) {
+  const page = await second.newPage();
+  await waitFor('the extension to open a page', () => page.goto(`chrome-extension://${id}/changes.txt`).then(() => true));
+  try { return await page.evaluate(fn, arg); } finally { await page.close(); }
+}
+const stored = (id) => inExtension(id, async () => ({
+  local: await chrome.storage.local.get(null),
+  sync: await chrome.storage.sync.get(null),
+}));
+
+// 4.1.0 with `tabs` granted, as a person of that version may have it.
+const copyId = await loadVersion('4.1.0', ['tabs']);
+await waitFor('the install-time initial settings of the copy',
+  () => inExtension(copyId, () => chrome.storage.local.get('usingStorageApi').then((i) => i.usingStorageApi === true)));
+
+// S11b: this machine is new; the person's WebDAV file has their address, saved
+// long before this install.
+const files = createServer((req, res) => {
+  const chunks = [];
+  req.on('data', (c) => chunks.push(c));
+  req.on('end', () => {
+    if (req.method === 'PUT') { remoteFile = Buffer.concat(chunks).toString('utf8'); res.statusCode = 201; res.end(); }
+    else { res.statusCode = remoteFile ? 200 : 404; res.end(remoteFile || ''); }
+  });
+});
+let remoteFile = JSON.stringify({
+  version: 1, updatedAt: 1000, settings: { url: 'https://mine.example/' }, stamps: { url: 1000 },
+});
+await new Promise((r) => files.listen(0, '127.0.0.1', r));
+const fileConfig = { baseUrl: `http://127.0.0.1:${files.address().port}/sync`, username: 'u', appPassword: 'p' };
+const connected = await inExtension(copyId, (opts) =>
+  chrome.runtime.sendMessage({ type: 'tabsetgo-sync-connect', id: 'webdav', opts }), fileConfig);
+let state = await stored(copyId);
+record('S11b a new machine takes the address from its sync provider',
+  connected?.ok === true && state.local.url === 'https://mine.example/' &&
+    JSON.parse(remoteFile).settings.url === 'https://mine.example/',
+  `local.url=${JSON.stringify(state.local.url)} remote.url=${JSON.stringify(JSON.parse(remoteFile).settings.url)}`);
+
+// The update handler ends by writing lastInstall, after anything else it
+// writes: to local while sync is off, to sync while browser sync is on.
+async function updateTo(version, seed, area) {
+  await inExtension(copyId, async (seed) => {
+    // sync first and with the mirror off, so that it stays out of local
+    await chrome.storage.local.set({ syncOptions: false, syncProvider: 'off' });
+    await chrome.storage.sync.clear();
+    await chrome.storage.sync.set(seed.sync);
+    await chrome.storage.local.clear();
+    await chrome.storage.local.set(seed.local);
+  }, seed);
+  await loadVersion(version);
+  await waitFor(`the update to ${version} to be handled (${area}.lastInstall)`, async () => {
+    const at = (await stored(copyId))[area].lastInstall;
+    return !!at && at !== 5;
+  });
+  return stored(copyId);
+}
+// What browser sync leaves behind for good once it was ever on.
+const LEFTOVER = {
+  url: 'https://old.example/', syncOptions: true, lastInstall: 5,
+  syncDoc: { version: 1, updatedAt: 1, settings: { url: 'https://old.example/' }, stamps: { url: 1 } },
+};
+
+state = await updateTo('4.1.0.1', {
+  sync: { ...LEFTOVER, ...OLD_APPS },
+  local: { url: 'https://mine.example/', syncOptions: false, syncProvider: 'off', lastInstall: 5, usingStorageApi: true },
+}, 'local');
+record('S17a an update keeps the address, whatever an old browser sync left behind',
+  state.local.url === 'https://mine.example/', `local.url=${JSON.stringify(state.local.url)}`);
+record('S17b an update leaves sync off',
+  state.local.syncProvider === 'off' && state.local.syncOptions === false,
+  `provider=${state.local.syncProvider} syncOptions=${state.local.syncOptions}`);
+const rightsAfter = await inExtension(copyId, () => chrome.permissions.getAll());
+record('S17c an update drops a tabs right granted before, and the extension still runs',
+  !rightsAfter.permissions.includes('tabs') && !shipped.optional_permissions.includes('tabs'),
+  `rights=${rightsAfter.permissions.join()}`);
+
+// The Apps settings: the page shows them after the update, from local.
+await inExtension(copyId, () => chrome.storage.local.set({ url: '' }));
+apps = await second.newPage();
+await apps.goto(`chrome-extension://${copyId}/main.html`);
+await appsShow(apps, 'the settings from before the update', 7, 6);
+await apps.close();
+state = await stored(copyId);
+record('S17d an update keeps the Apps settings, now in local',
+  sameApps(state.local, OLD_APPS), `local=${JSON.stringify(pick(state.local))}`);
+
+state = await updateTo('4.1.0.2', {
+  sync: LEFTOVER,
+  local: {
+    url: 'https://mine.example/', syncOptions: false, syncProvider: 'webdav', webdavConfig: fileConfig,
+    lastInstall: 5, usingStorageApi: true,
+  },
+}, 'local');
+record('S17e an update keeps the WebDAV provider, its sign-in and the address',
+  state.local.syncProvider === 'webdav' && state.local.syncOptions === false &&
+    state.local.webdavConfig?.appPassword === 'p' && state.local.url === 'https://mine.example/',
+  `provider=${state.local.syncProvider} syncOptions=${state.local.syncOptions} local.url=${JSON.stringify(state.local.url)}`);
+
+state = await updateTo('4.1.0.3', {
+  sync: { ...LEFTOVER, url: 'https://mine.example/', syncDoc: undefined },
+  local: { url: 'https://mine.example/', syncOptions: true, syncProvider: 'browser', lastInstall: 5, usingStorageApi: true },
+}, 'sync');
+record('S17f an update keeps browser sync on for a person who has it on',
+  state.local.syncProvider === 'browser' && state.local.syncOptions === true && state.local.url === 'https://mine.example/',
+  `provider=${state.local.syncProvider} syncOptions=${state.local.syncOptions} local.url=${JSON.stringify(state.local.url)}`);
+
+await second.close();
+files.close();
+rmSync(work, { recursive: true, force: true });
+
 const failed = results.filter(r => !r.pass).length;
 console.log(`\n${results.length - failed}/${results.length} passed`);
 process.exit(failed ? 1 : 0);

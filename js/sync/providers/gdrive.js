@@ -18,7 +18,7 @@
         return NS.config.gdriveClientId || '';
     }
 
-    function authorize(interactive) {
+    function authorize(interactive, signal) {
         var url = NS.oauth.buildUrl(AUTH, {
             'client_id': clientId(),
             'response_type': 'token',
@@ -27,6 +27,7 @@
             'prompt': interactive ? 'consent' : 'none'
         });
         return NS.oauth.webAuthFlow(url, interactive).then(function (redirect) {
+            signal.throwIfAborted();
             var params = NS.oauth.paramsFrom(redirect, true);
             if (!params.access_token) {
                 throw new Error(params.error || 'authorization was cancelled');
@@ -41,7 +42,7 @@
         });
     }
 
-    function accessToken() {
+    function accessToken(signal) {
         return NS.oauth.getTokens(ID).then(function (tokens) {
             if (tokens && tokens.expiresAt && Date.now() < tokens.expiresAt - 60000) {
                 return tokens.accessToken;
@@ -50,17 +51,17 @@
                 throw new Error('not connected');
             }
             // silent renewal; surfaces as a reconnect request if it fails
-            return authorize(false).catch(function () {
+            return authorize(false, signal).catch(function () {
                 throw new Error('session expired; reconnect Google Drive');
             });
         });
     }
 
-    function findFileId(token) {
+    function findFileId(token, signal) {
         var url = API + '/files?spaces=appDataFolder&q=' +
             encodeURIComponent("name='settings.json'") + '&fields=' +
             encodeURIComponent('files(id)');
-        return fetch(url, { 'headers': { 'Authorization': 'Bearer ' + token } })
+        return fetch(url, { 'headers': { 'Authorization': 'Bearer ' + token }, 'signal': signal })
             .then(function (res) {
                 if (!res.ok) {
                     throw new Error('Drive list failed: ' + res.status);
@@ -81,25 +82,30 @@
                 : { 'ok': false, 'reason': 'not configured' });
         },
 
-        'connect': function () {
+        'connect': function (opts, signal) {
             if (!clientId()) {
                 return Promise.reject(new Error('Google Drive app not configured'));
             }
-            return authorize(true).then(function () { return undefined; });
+            return authorize(true, signal).then(function () { return undefined; });
         },
 
         'disconnect': function () {
             return NS.oauth.setTokens(ID, null);
         },
 
-        'pull': function () {
-            return accessToken().then(function (token) {
-                return findFileId(token).then(function (id) {
+        'stored': function () {
+            return NS.oauth.getTokens(ID).then(Boolean);
+        },
+
+        'pull': function (signal) {
+            return accessToken(signal).then(function (token) {
+                return findFileId(token, signal).then(function (id) {
                     if (!id) {
                         return null;
                     }
                     return fetch(API + '/files/' + id + '?alt=media', {
-                        'headers': { 'Authorization': 'Bearer ' + token }
+                        'headers': { 'Authorization': 'Bearer ' + token },
+                        'signal': signal
                     }).then(function (res) {
                         if (!res.ok) {
                             throw new Error('Drive download failed: ' + res.status);
@@ -110,9 +116,9 @@
             });
         },
 
-        'push': function (doc) {
-            return accessToken().then(function (token) {
-                return findFileId(token).then(function (id) {
+        'push': function (doc, signal) {
+            return accessToken(signal).then(function (token) {
+                return findFileId(token, signal).then(function (id) {
                     if (id) {
                         return fetch(UPLOAD + '/files/' + id + '?uploadType=media', {
                             'method': 'PATCH',
@@ -120,7 +126,8 @@
                                 'Authorization': 'Bearer ' + token,
                                 'Content-Type': 'application/json'
                             },
-                            'body': JSON.stringify(doc)
+                            'body': JSON.stringify(doc),
+                            'signal': signal
                         });
                     }
                     var boundary = 'tabsetgo' + Date.now();
@@ -138,7 +145,8 @@
                             'Authorization': 'Bearer ' + token,
                             'Content-Type': 'multipart/related; boundary=' + boundary
                         },
-                        'body': body
+                        'body': body,
+                        'signal': signal
                     });
                 }).then(function (res) {
                     if (res && !res.ok) {
@@ -155,7 +163,7 @@
             return NS.oauth.getTokens(ID).then(function (tokens) {
                 return tokens
                     ? { 'connected': true, 'detail': 'Connected to your Drive app data.' }
-                    : { 'connected': false, 'detail': 'Not connected yet.' };
+                    : { 'connected': false, 'detail': 'Use the Connect account button below.' };
             });
         }
     });
