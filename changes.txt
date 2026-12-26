@@ -1,3 +1,19 @@
+v4.1.1
+ * Fix: an update no longer replaces your URL with an old one from browser
+   sync, or turns sync on again. 4.1.0 could do that if you had used browser
+   sync once and turned it off.
+ * Fix: a URL you left empty on purpose stays empty.
+ * Fix: a newly installed machine takes your URL from the sync provider you
+   connect, instead of replacing it there with an empty one.
+ * Fix: the Apps page's settings now stay on this machine. They were kept in
+   your browser account's storage, also with sync off. Yours are taken over.
+ * New: Disconnect, for every sync provider with something stored in this
+   browser. The options page also says when a provider isn't connected.
+ * Opening an app in a new window no longer needs a permission. The optional
+   'tabs' permission is gone.
+ * New required permission: 'identity', for signing in to Dropbox, OneDrive
+   and Google Drive, which are not switched on yet.
+ * Needs Chrome 104 or newer, as the site icons already did.
 v4.1.0
  * New: sync your settings in ANY Chromium browser, not just Chrome. Pick a
    provider in options: your browser account, a synced folder (OneDrive,
@@ -6,9 +22,8 @@ v4.1.0
    All opt-in; settings stay on this machine by default.
  * New: download your settings as a file, or load one - handy for backups
    and moving between browsers.
- * Fix: favicons on the one-click save chips render again (the extension's
-   host permissions had been silently invalid since the Manifest V3
-   migration).
+ * Fix: the extension's access to websites, which sync needs, had been
+   declared in a form the browser ignores since the Manifest V3 migration.
 v4.0.0
  * New: light and dark themes. Follows your OS by default, with a
    System/Light/Dark choice in options, applied to all pages.

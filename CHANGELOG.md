@@ -50,6 +50,61 @@ Historical release notes prior to this file live in [changes.txt](changes.txt).
 - build(deps): actions group bumps — checkout 7.0.1, scorecard-action 2.4.4,
   codeql-action 4.37.3 (#20)
 
+## [4.1.1] - 2026-12-26
+
+### Added
+
+- Options: a **Disconnect** button for every sync provider with something
+  stored on this machine (WebDAV server details and app password, cloud
+  tokens, the synced folder's handle), whether it is the active provider or
+  not. The engine could disconnect before, but no page asked it to, so a
+  stored WebDAV password could not be removed. A disconnect cuts off requests
+  under way, nothing is sent after it, and only the active provider's
+  disconnect turns sync off.
+- Options: a line that says what the chosen provider is connected to, or that
+  it is not connected. An error or the last sync time no longer hides that.
+- The `identity` permission, which the Dropbox, OneDrive and Google Drive
+  sign-ins need. Without it they would have failed once their client IDs are
+  filled in. Chrome lists no warning for it.
+
+### Changed
+
+- `minimum_chrome_version` is 104, the first version with the `favicon`
+  permission.
+- The store zip no longer carries the e2e suite's test provider, the source
+  maps, or the unminified Font Awesome sheet.
+- PRIVACY.md, README.md, SECURITY.md, the store texts, the OAuth guide and the
+  texts on the options and welcome pages now say what sync stores and sends,
+  and what each permission is for. In particular, neither site icons nor
+  redirects need `<all_urls>`; only sync does.
+- The welcome page's intro describes the sync picker, and its pictures are
+  regenerated from the current options page.
+
+### Removed
+
+- The optional `tabs` permission and its switches. "Open in a new window" on
+  the Apps page works without it.
+- `upgraded/3.1.js`, left over from the page removed in 4.0.0.
+
+### Fixed
+
+- An update copied `storage.sync` over this machine's settings whenever browser
+  sync had ever been on, because the flag there is never cleared. That
+  replaced the redirect URL with an old one and turned the background mirror
+  on again. Only a fresh install restores from `storage.sync` now.
+- A URL left empty on purpose (the Apps page) was replaced by an old synced
+  one at the next new tab. Only a URL that is missing from `storage.local` is
+  healed now, and saving an empty field stores the empty URL.
+- A fresh install stored an empty URL with a current time stamp. Connecting it
+  to a sync provider then replaced the URL there, and so on every other
+  machine, with the empty one.
+- The Apps page kept its settings in `storage.sync` even with sync off. They
+  are in `storage.local` now. The old values are taken over once; the copies
+  in `storage.sync` stay for machines that have not updated.
+- The welcome page preloaded six pictures that no longer exist, and its FAQ
+  linked to an old address of the extensions page.
+- `scripts/intro-shots.mjs` clicked the sync checkbox that 4.1.0 removed.
+
 ## [4.1.0] - 2026-07-25
 
 ### Removed
@@ -85,11 +140,12 @@ Historical release notes prior to this file live in [changes.txt](changes.txt).
 
 ### Fixed
 
-- All three host permissions shipped since the MV3 migration
-  (`*://*`, `file://`, `file:///`) were invalid match patterns that Chrome
-  silently ignored, leaving the extension with no host access — which broke
-  favicon rendering on the quick-save chips and any cross-origin fetch. Now
-  `<all_urls>`.
+- The host permissions shipped since the MV3 migration gave no access to any
+  website: `*://*` and `file://` are invalid match patterns that Chrome
+  silently ignores, and `file:///` covers local files only. The WebDAV and
+  cloud providers need that access for their cross-origin requests. Now
+  `<all_urls>`. (Corrected in 4.1.1: this entry also blamed the patterns for
+  missing favicons, which need only the `favicon` permission.)
 
 ## [4.0.0] - 2026-07-25
 

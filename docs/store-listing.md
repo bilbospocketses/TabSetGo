@@ -53,18 +53,41 @@ Ready, set, go: every new tab opens the URL you choose. Self-healing settings an
 
 ### Detailed description — paste into both stores
 
+The two versions differ in what they can sync, so each has its own text. Paste
+the one for the zip you are uploading.
+
+When uploading **v4.0.0**:
+
 ```text
 TabSetGo replaces your browser's new tab page with any URL you choose — a website, an internal dashboard, a chrome:// page, or even a local HTML file you built yourself. Leave the URL blank to get TabSetGo's built-in Apps page: a clean new tab with a focused address bar, optional top sites, and an optional bookmarks bar.
 
-Settings are stored locally and are self-healing: if the browser ever loses the local copy (interrupted writes, profile hiccups), TabSetGo silently restores it from your synced copy instead of forgetting your URL. Cross-device sync of your settings is strictly opt-in.
-
-And sync works in every Chromium browser — not just Chrome. Pick your transport: your browser account, a synced folder (OneDrive, Google Drive for Desktop, Dropbox, Syncthing), your own WebDAV server (Nextcloud and friends), or connect Dropbox, OneDrive, or Google Drive directly. You can also download your settings as a file and load them anywhere.
+Settings are stored locally and are self-healing: if the browser ever loses the local copy of your URL (interrupted writes, profile hiccups), TabSetGo restores it from the copy in your browser's sync storage, if there is one. Syncing your URL through your browser account is off until you turn it on.
 
 TabSetGo is free and open source (MIT): https://github.com/bilbospocketses/TabSetGo
 It is a maintained hard fork of "New Tab Redirect" by Jim Schubert, with attribution — rebuilt to fix the long-standing "extension forgets my URL" bug (upstream issue #235) and the sync-clobber bug (#229).
 
-Permissions are minimal and explained inside the extension's options page. No data is collected or transmitted anywhere; your settings live in browser storage (and your browser account's sync, only if you opt in).
+No data is collected, and the extension contacts no server. Your settings live in browser storage: your URL and theme on this machine, and in your browser account's sync storage if you turn sync on; the Apps page's display settings always in that sync storage.
 ```
+
+When uploading **v4.1.1**:
+
+```text
+TabSetGo replaces your browser's new tab page with any URL you choose — a website, an internal dashboard, a chrome:// page, or even a local HTML file you built yourself. Leave the URL blank to get TabSetGo's built-in Apps page: a clean new tab with a focused address bar, optional top sites, and an optional bookmarks bar.
+
+Settings are stored locally and are self-healing: if the browser ever loses the local copy of your URL (interrupted writes, profile hiccups), TabSetGo restores it from the copy in your browser's sync storage, if there is one. Syncing your settings across devices is off until you turn it on.
+
+And sync isn't limited to Chrome. Pick where your settings go: your browser account (roams in Chrome only), a synced folder (OneDrive, Google Drive for Desktop, Dropbox, Syncthing; not in browsers that remove folder access, such as Brave), or your own WebDAV server (Nextcloud and friends). You can also download your settings as a file and load them anywhere.
+
+TabSetGo is free and open source (MIT): https://github.com/bilbospocketses/TabSetGo
+It is a maintained hard fork of "New Tab Redirect" by Jim Schubert, with attribution — rebuilt to fix the long-standing "extension forgets my URL" bug (upstream issue #235) and the sync-clobber bug (#229).
+
+Every permission is explained on the extension's options page. No data is collected, and we run no servers. With sync off, your settings stay in this browser and the extension contacts no one. With sync on, it sends your settings to the place you chose, and only there. Sign-ins for sync are stored in this browser until you disconnect.
+```
+
+The v4.1.1 text leaves out the direct Dropbox, OneDrive and Google Drive
+providers: they stay disabled until their client IDs are in
+[`js/sync/config.js`](../js/sync/config.js). Add them once a version ships with
+the IDs (see [`docs/oauth-setup.md`](oauth-setup.md)).
 
 ### Screenshots — upload to both stores
 
@@ -104,17 +127,32 @@ Replaces the browser's new tab page with a user-chosen URL.
 
 ### Data collection
 
-TabSetGo collects **nothing** — no analytics, no external requests. Settings
-persist in `chrome.storage.local`, plus `chrome.storage.sync` only when the
-user opts into sync. In Chrome's "Data usage" checklist that means: tick
-**none** of the data-type boxes, then tick the three certification statements
-(data is not sold or transferred to third parties, not used for purposes
-unrelated to the single purpose, not used to determine creditworthiness).
+"No data is collected" and "nothing is transmitted" are two different claims.
+The first always holds: no analytics, no server of ours. The second holds only
+with sync off. With sync on, the extension sends the user's settings and their
+change times to the provider the user chose, with the sign-in the user gave it.
+
+Chrome's
+[user data FAQ](https://developer.chrome.com/docs/webstore/program-policies/user-data-faq)
+asks for disclosure even of data that is only stored or processed on the user's
+machine. For the "Data usage" checklist that means:
+
+- **v4.0.0:** stores no sign-in.
+- **v4.1.1:** tick **Authentication information**. The extension stores the
+  WebDAV user name and app password (and cloud sign-in tokens, once those
+  providers are enabled) and sends them to the provider the user chose.
+- **Both:** the optional top sites and bookmarks lists are shown on the Apps
+  page and are neither stored nor sent. Read the checklist's own wording and
+  decide whether they count before you submit.
+
+Then tick the three certification statements (data is not sold or transferred
+to third parties, not used for purposes unrelated to the single purpose, not
+used to determine creditworthiness).
 
 ### Remote code
 
 Answer **No** — all scripts are bundled with the extension (AngularJS is
-vendored). Nothing is loaded from the network.
+vendored). No code is loaded from the network.
 
 ### Permission justifications — check which version you are uploading
 
@@ -122,13 +160,21 @@ The console shows one justification box per permission **found in the uploaded
 zip**, so the set differs by version:
 
 - **v4.0.0 zip:** `storage`, `favicon`, host permissions
-  (`file:///`, `file://`, `*://*`), and the four optional permissions.
-- **v4.1.0 zip:** adds `alarms`, and host permissions widen to `<all_urls>`.
+  (`file:///`, `file://`, `*://*`), and four optional permissions (`tabs`,
+  `topSites`, `management`, `bookmarks`).
+- **v4.1.1 zip:** adds `alarms` and `identity`, host permissions widen to
+  `<all_urls>`, and the optional `tabs` is gone.
 
-`storage`:
+`storage` — when uploading **v4.0.0**:
 
 ```text
 Saves the user's redirect URL and preferences.
+```
+
+`storage` — when uploading **v4.1.1**:
+
+```text
+Saves the user's redirect URL and preferences and, if the user connects a sync provider, the sign-in for it.
 ```
 
 `favicon`:
@@ -140,31 +186,43 @@ Renders site icons for bookmarks and top sites on the built-in Apps page and for
 Host permissions — when uploading **v4.0.0**:
 
 ```text
-Required for the favicon API to resolve icons for arbitrary user bookmarks, and to allow redirecting new tabs to any user-chosen URL, including local files.
+No feature of this version uses them. They are left over from the Manifest V3 migration: two of the three patterns (file:// and *://*) are invalid and ignored by the browser, and the third (file:///) covers local files, which the extension never reads. Redirecting to a local file depends on the user's "Allow access to file URLs" switch.
 ```
 
-Host permissions — when uploading **v4.1.0**:
+Host permissions — when uploading **v4.1.1**:
 
 ```text
-Required for the favicon API to resolve icons for arbitrary user bookmarks, to allow redirecting new tabs to any user-chosen URL including local files, and — only when the user opts into cloud sync — to talk directly to the sync provider the user chose (their own WebDAV server, or the Dropbox/Microsoft/Google APIs).
+Used only by sync, which is off until the user turns it on: the extension sends the user's own settings directly to the sync provider the user connected. A user's own WebDAV server can be at any address, so the hosts cannot be listed in advance. Redirecting new tabs and showing site icons do not use this access, and the extension does not read or change web pages.
 ```
 
-`alarms` — **v4.1.0 only** (the box will not appear for the 4.0.0 upload):
+`alarms` — **v4.1.1 only** (the box will not appear for the 4.0.0 upload):
 
 ```text
-Schedules the periodic background sync pull (15-minute interval) when the user has enabled a sync provider.
+Checks the user's sync provider for newer settings every 15 minutes. The timer is set whenever the extension's service worker starts; with sync off it does nothing when it fires.
 ```
 
-Optional permissions `tabs` / `topSites` / `management` / `bookmarks` (one
-box each; the same answer fits all four):
+`identity` — **v4.1.1 only**:
+
+```text
+Opens the provider's sign-in window (chrome.identity.launchWebAuthFlow) when the user connects Dropbox, OneDrive, or Google Drive for sync. The extension does not request the user's browser account or email address.
+```
+
+Optional permission `tabs` — **v4.0.0 only**:
+
+```text
+Enables opening an app from the built-in Apps page in a new window. Requested at runtime only if the user enables the feature, and can be denied or revoked at any time from the options page.
+```
+
+Optional permissions `topSites` / `management` / `bookmarks` (one box each;
+the same answer fits all three):
 
 ```text
 Powers optional features of the built-in Apps page (top sites, bookmarks bar, installed-apps list). Requested at runtime only if the user enables the feature, and can be denied or revoked at any time from the options page.
 ```
 
-Heads-up: broad host permissions can draw a closer review. The favicon
-justification above is the honest answer if a reviewer asks follow-up
-questions.
+Heads-up: broad host permissions can draw a closer review. If a reviewer asks
+about v4.1.1, the WebDAV answer above is the reason: the user's own server can
+be at any address.
 
 ## Chrome Web Store — walkthrough
 
@@ -183,7 +241,8 @@ questions.
 1. On the Developer Dashboard, click **+ New item** (top right).
 2. Upload `dist/TabSetGo-v4.0.0.zip` (drag it in or browse to it).
 3. Open the **Store listing** tab:
-   - Paste the [detailed description](#detailed-description--paste-into-both-stores).
+   - Paste the [detailed description](#detailed-description--paste-into-both-stores)
+     (the **v4.0.0** text).
    - Category: **Productivity → Tools**.
    - Language: English.
    - Upload the three [screenshots](#screenshots--upload-to-both-stores).
@@ -252,8 +311,9 @@ Registration is free — no fee.
    [privacy policy URL](#privacy-policy-url--paste-into-both-stores); point
    support/homepage links at the GitHub repo.
 5. **Store listings**: paste the same
-   [detailed description](#detailed-description--paste-into-both-stores) and
-   upload the same [screenshots](#screenshots--upload-to-both-stores).
+   [detailed description](#detailed-description--paste-into-both-stores) as
+   for Chrome and upload the same
+   [screenshots](#screenshots--upload-to-both-stores).
 6. Optional but useful — in **Notes for certification**, paste the
    host-permission justification so the reviewer has the explanation up
    front.
@@ -262,8 +322,8 @@ Registration is free — no fee.
    needed for [`docs/oauth-setup.md`](oauth-setup.md).
 
 Note: Edge syncs the *list* of installed extensions across devices, but
-extension storage does not roam — TabSetGo settings are per-machine on Edge
-(the in-app welcome page says so too).
+extension storage does not roam, so Browser sync does nothing across machines
+there. v4.0.0 has no other sync; v4.1.1 also offers a synced folder and WebDAV.
 
 ## After both listings are live
 
@@ -271,6 +331,7 @@ extension storage does not roam — TabSetGo settings are per-machine on Edge
 2. Tag `v4.0.0` and create a GitHub release with the shipped zip attached.
 3. Register the two store extension IDs in the OAuth consoles — see
    [`docs/oauth-setup.md`](oauth-setup.md).
-4. After the 4.0.0 listing is approved, upload `dist/TabSetGo-v4.1.0.zip` the
-   same way (same description; use the **v4.1.0** permission justifications —
-   the new `alarms` box and the widened host permissions).
+4. After the 4.0.0 listing is approved, upload `dist/TabSetGo-v4.1.1.zip` the
+   same way, with the **v4.1.1** description, data-usage answers, and
+   permission justifications (new `alarms` and `identity` boxes, the widened
+   host permissions, and no `tabs`).
