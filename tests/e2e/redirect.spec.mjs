@@ -982,6 +982,170 @@ record('S18d "Off" on the page means the background mirror is off too',
   `picker=${await selectedProvider()} syncOptions=${store.local.syncOptions}`);
 await setState(ops, { local: { url: TARGET, syncProvider: 'off' } });
 
+// --- Scenario 19: the first connect to a provider. A filled address wins over
+// an empty one there, whichever side has it and whatever the change times say;
+// two filled ones are settled by time, and so is everything after that first
+// exchange, an address cleared on purpose included.
+let blankFile = null;
+let blankFails = false;
+const blankRequests = []; // { method, url } in order of arrival
+const blankHeld = [];
+let blankHold = false;
+const blankDav = createServer((req, res) => {
+  const chunks = [];
+  req.on('data', (c) => chunks.push(c));
+  req.on('end', () => {
+    const body = Buffer.concat(chunks).toString('utf8');
+    blankRequests.push({ method: req.method, url: req.method === 'PUT' ? JSON.parse(body).settings.url : undefined });
+    const answer = () => {
+      if (blankFails) { res.statusCode = 500; res.end(); }
+      else if (req.method === 'PUT') { blankFile = body; res.statusCode = 201; res.end(); }
+      else { res.statusCode = blankFile === null ? 404 : 200; res.end(blankFile || ''); }
+    };
+    if (blankHold) blankHeld.push(answer); else answer();
+  });
+});
+await new Promise((r) => blankDav.listen(0, '127.0.0.1', r));
+const blankOpts = { baseUrl: `http://127.0.0.1:${blankDav.address().port}/sync`, username: 'u', appPassword: 'p' };
+const remoteDoc = (url, at) => ({ version: 1, updatedAt: at, settings: { url }, stamps: { url: at } });
+const remoteUrl = () => (blankFile === null ? null : JSON.parse(blankFile).settings.url);
+
+// A machine with sync off, its address last changed at `at`, and the engine idle.
+async function beforeConnect(url, at) {
+  await setState(ops, { local: { url, syncProvider: 'off' } });
+  await drainEngine({ empty: false });
+  await ops.evaluate((at) => chrome.storage.local.set({ syncProvider: 'off', syncStamps: { url: at } }), at);
+  blankRequests.length = 0;
+}
+const turnOn = (id) => ops.evaluate((id) => chrome.runtime.sendMessage({ type: 'tabsetgo-sync-set-provider', id }), id);
+const connectBlank = () => ops.evaluate((opts) =>
+  chrome.runtime.sendMessage({ type: 'tabsetgo-sync-connect', id: 'webdav', opts }), blankOpts);
+// Another setting changed here and seen at the provider: whatever push the
+// connect had armed has gone out with it, or before it.
+let flip = false;
+async function editReaches(what, read) {
+  flip = !flip;
+  await ops.evaluate((v) => chrome.storage.local.set({ 'always-tab-update': v }), flip);
+  await waitFor(`an edit to reach ${what}`, async () => (await read())?.settings?.['always-tab-update'] === flip);
+}
+const atServer = async () => JSON.parse(blankFile);
+const FILLED = 'https://filled.example/';
+const OTHER = 'https://other.example/';
+
+blankFile = JSON.stringify(remoteDoc(FILLED, 1000));
+await beforeConnect('', 5000);
+await connectBlank();
+await editReaches('the WebDAV file', atServer);
+store = await readStorage(ops);
+record('S19a first connect: an empty address here, though newer, takes the filled one there',
+  store.local.url === FILLED && remoteUrl() === FILLED,
+  `local.url=${JSON.stringify(store.local.url)} remote.url=${JSON.stringify(remoteUrl())}`);
+
+// Right after that first exchange, an address cleared on purpose is synced ...
+await ops.reload();
+await optionsReady(ops);
+await ops.fill('input[name="url"]', '');
+await ops.click('button[title="Save"]');
+await waitFor('the cleared address to reach the WebDAV file', async () => remoteUrl() === '');
+await ops.evaluate(() => chrome.runtime.sendMessage({ type: 'tabsetgo-sync-now' }));
+store = await readStorage(ops);
+record('S19b after it, clearing the address on purpose is synced as before',
+  store.local.url === '' && remoteUrl() === '',
+  `local.url=${JSON.stringify(store.local.url)} remote.url=${JSON.stringify(remoteUrl())}`);
+// ... and so is one cleared on another machine.
+await ops.evaluate((url) => chrome.storage.local.set({ url }), FILLED);
+await waitFor('the address to be back in the WebDAV file', async () => remoteUrl() === FILLED);
+blankFile = JSON.stringify(remoteDoc('', 9999999999999));
+await ops.evaluate(() => chrome.runtime.sendMessage({ type: 'tabsetgo-sync-now' }));
+store = await readStorage(ops);
+record('S19c after it, an address cleared on another machine arrives as before',
+  store.local.url === '', `local.url=${JSON.stringify(store.local.url)}`);
+
+blankFile = JSON.stringify(remoteDoc('', 5000));
+await beforeConnect(FILLED, 1000);
+await connectBlank();
+await waitFor('the first exchange to settle the address', async () =>
+  remoteUrl() === FILLED || (await localState(ops)).url === '');
+store = await readStorage(ops);
+record('S19d first connect: a filled address here goes over an empty, newer one there',
+  store.local.url === FILLED && remoteUrl() === FILLED && JSON.parse(blankFile).stamps.url > 5000,
+  `local.url=${JSON.stringify(store.local.url)} remote.url=${JSON.stringify(remoteUrl())} remote stamp=${JSON.parse(blankFile).stamps.url}`);
+
+blankFile = JSON.stringify(remoteDoc(OTHER, 5000));
+await beforeConnect(FILLED, 1000);
+await connectBlank();
+const newerThere = (await readStorage(ops)).local.url;
+blankFile = JSON.stringify(remoteDoc(OTHER, 1000));
+await beforeConnect(FILLED, 5000);
+await connectBlank();
+await waitFor('the newer address to reach the WebDAV file', async () => remoteUrl() === FILLED);
+store = await readStorage(ops);
+record('S19e first connect: of two filled addresses the newer one wins, on either side',
+  newerThere === OTHER && store.local.url === FILLED,
+  `newer there: local.url=${JSON.stringify(newerThere)}; newer here: local.url=${JSON.stringify(store.local.url)} remote.url=${JSON.stringify(remoteUrl())}`);
+
+blankFile = JSON.stringify(remoteDoc('', 1000));
+await beforeConnect('', 5000);
+await connectBlank();
+await editReaches('the WebDAV file', atServer);
+store = await readStorage(ops);
+record('S19f first connect: two empty addresses stay empty',
+  store.local.url === '' && remoteUrl() === '',
+  `local.url=${JSON.stringify(store.local.url)} remote.url=${JSON.stringify(remoteUrl())}`);
+
+// The first exchange is the first one that works, not the first one tried.
+blankFile = JSON.stringify(remoteDoc(FILLED, 1000));
+await beforeConnect('', 5000);
+await ops.evaluate((cfg) => chrome.storage.local.set({ webdavConfig: cfg }), blankOpts);
+blankFails = true;
+await turnOn('webdav');
+const failedOnce = blankRequests.length > 0 && !!(await localState(ops)).syncLastError;
+blankFails = false;
+await ops.evaluate(() => chrome.runtime.sendMessage({ type: 'tabsetgo-sync-now' }));
+store = await readStorage(ops);
+record('S19g a first connect that fails is still the first one when it works',
+  failedOnce && store.local.url === FILLED,
+  `failed once=${failedOnce} local.url=${JSON.stringify(store.local.url)}`);
+
+// An edit made while the first answer is still on its way arms a push. That
+// push must not send the empty address ahead of the exchange.
+blankFile = JSON.stringify(remoteDoc(FILLED, 1000));
+await beforeConnect('', 5000);
+await ops.evaluate((cfg) => chrome.storage.local.set({ webdavConfig: cfg }), blankOpts);
+blankHold = true;
+await ops.evaluate(() => { window.__on = chrome.runtime.sendMessage({ type: 'tabsetgo-sync-set-provider', id: 'webdav' }); });
+await waitFor('the first exchange to ask the server', async () => blankHeld.length === 1);
+await ops.evaluate(() => chrome.storage.local.set({ theme: 'dark' }));
+await waitFor('the armed push to have its turn', async () => blankHeld.length === 2);
+const early = blankRequests.map((r) => r.method).join();
+blankHold = false;
+blankHeld.splice(0).forEach((answer) => answer());
+await ops.evaluate(() => window.__on);
+await waitFor('the edit to reach the WebDAV file', async () => JSON.parse(blankFile).settings.theme === 'dark');
+store = await readStorage(ops);
+record('S19h an edit during the first exchange does not send an empty address ahead of it',
+  early === 'GET,GET' && store.local.url === FILLED && !blankRequests.some((r) => r.url === ''),
+  `requests before the answer=${early} local.url=${JSON.stringify(store.local.url)} remote.url=${JSON.stringify(remoteUrl())}`);
+
+// Browser sync: the same, with storage.sync as the other side, with the sync
+// document and, as a 4.0 machine leaves it, with the plain keys only.
+const browserFirst = async (url, at, sync) => {
+  await beforeConnect(url, at);
+  await ops.evaluate((sync) => chrome.storage.sync.set(sync), sync);
+  await turnOn('browser');
+  await editReaches('storage.sync', async () => (await readStorage(ops)).sync.syncDoc);
+  const s = await readStorage(ops);
+  return { local: s.local.url, raw: s.sync.url, doc: s.sync.syncDoc.settings.url };
+};
+const viaDoc = await browserFirst('', 5000, { url: FILLED, syncDoc: remoteDoc(FILLED, 1000) });
+const viaKeys = await browserFirst('', 5000, { url: FILLED });
+const viaHere = await browserFirst(FILLED, 1000, { url: '', syncDoc: remoteDoc('', 5000) });
+record('S19i first connect to Browser sync: the filled address wins there too',
+  [viaDoc, viaKeys, viaHere].every((s) => s.local === FILLED && s.raw === FILLED && s.doc === FILLED),
+  JSON.stringify({ viaDoc, viaKeys, viaHere }));
+await setState(ops, { local: { url: TARGET, syncProvider: 'off' } });
+blankDav.close();
+
 // --- Scenario 14: the cloud sign-in's browser API is there
 const redirectUrl = await worker().evaluate(() =>
   (chrome.identity ? chrome.identity.getRedirectURL('dropbox') : 'no chrome.identity'));

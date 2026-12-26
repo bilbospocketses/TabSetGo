@@ -23,7 +23,12 @@
     // Per-key last-writer-wins. Ties keep local. A remote value always fills a
     // key that local doesn't have at all (same self-heal intent as the new tab
     // page's read-time sync fallback).
-    function merge(local, remote) {
+    //
+    // `first` is the first exchange with a provider. There a filled address
+    // wins over an empty one, whichever side has it and whatever the stamps
+    // say: an empty one may be no more than "never set here", and taking it
+    // would wipe the address on every machine.
+    function merge(local, remote, first) {
         var applyLocal = {};
         var stamps = {};
         var pushNeeded = false;
@@ -33,6 +38,19 @@
             var rs = (remote.stamps && remote.stamps[k]) || 0;
             var lv = local.settings ? local.settings[k] : undefined;
             var rv = remote.settings ? remote.settings[k] : undefined;
+
+            if (first && k === 'url' && rv !== undefined && !lv !== !rv) {
+                if (rv) {
+                    applyLocal[k] = rv;
+                    stamps[k] = rs;
+                } else {
+                    // later than the empty one, so that machines which have
+                    // taken that one get the address back
+                    stamps[k] = Math.max(ls, rs + 1);
+                    pushNeeded = true;
+                }
+                return;
+            }
 
             var takeRemote =
                 (rv !== undefined && rs > ls) ||

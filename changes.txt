@@ -3,8 +3,8 @@ v4.1.1
    sync, or turns sync on again. 4.1.0 could do that if you had used browser
    sync once and turned it off.
  * Fix: a URL you left empty on purpose stays empty.
- * Fix: a newly installed machine takes your URL from the sync provider you
-   connect, instead of replacing it there with an empty one.
+ * Fix: when you connect a sync provider and only one side has a URL, that URL
+   is kept. An empty one could replace it, on all your machines.
  * Fix: the Apps page's settings now stay on this machine. They were kept in
    your browser account's storage, also with sync off. Yours are taken over.
  * New: Disconnect, for every sync provider with something stored in this

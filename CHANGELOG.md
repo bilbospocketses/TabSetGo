@@ -98,7 +98,10 @@ Historical release notes prior to this file live in [changes.txt](changes.txt).
   healed now, and saving an empty field stores the empty URL.
 - A fresh install stored an empty URL with a current time stamp. Connecting it
   to a sync provider then replaced the URL there, and so on every other
-  machine, with the empty one.
+  machine, with the empty one. An install stores none now, and at the first
+  exchange with a provider a filled URL wins over an empty one, whichever side
+  has it and whichever is newer. That covers machines installed before, too.
+  Afterwards, a URL cleared on purpose is synced as before.
 - The Apps page kept its settings in `storage.sync` even with sync off. They
   are in `storage.local` now. The old values are taken over once; the copies
   in `storage.sync` stay for machines that have not updated.

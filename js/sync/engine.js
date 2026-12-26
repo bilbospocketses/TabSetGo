@@ -118,14 +118,29 @@
         }).catch(recordError);
     }
 
+    // Set when a provider is turned on, cleared by the first exchange with it
+    // that works. Until then nothing is pushed, because that exchange decides
+    // which side's address counts.
+    function isFirstExchange() {
+        return chrome.storage.local.get(['syncFirstExchange']).then(function (items) {
+            return items.syncFirstExchange === true;
+        });
+    }
+
+    function push(provider, signal) {
+        return currentDoc().then(function (doc) {
+            signal.throwIfAborted();
+            return provider.push(doc, signal);
+        }).then(function () {
+            signal.throwIfAborted();
+            return chrome.storage.local.set({ 'syncLastPush': Date.now(), 'syncLastError': null });
+        });
+    }
+
     function pushNow() {
         return withActiveProvider(function (provider, signal) {
-            return currentDoc().then(function (doc) {
-                signal.throwIfAborted();
-                return provider.push(doc, signal);
-            }).then(function () {
-                signal.throwIfAborted();
-                return chrome.storage.local.set({ 'syncLastPush': Date.now(), 'syncLastError': null });
+            return isFirstExchange().then(function (first) {
+                return first ? pull(provider, signal) : push(provider, signal);
             });
         });
     }
@@ -149,32 +164,40 @@
         }, 1000);
     }
 
-    function pullNow() {
-        return withActiveProvider(function (provider, signal) {
-            return provider.pull(signal).then(function (remote) {
+    function pull(provider, signal) {
+        return provider.pull(signal).then(function (remote) {
+            signal.throwIfAborted();
+            var done = chrome.storage.local.set({ 'syncLastPull': Date.now(), 'syncLastError': null });
+            if (!remote) {
+                // nothing remote yet: seed it with our state
+                return done.then(function () {
+                    return chrome.storage.local.set({ 'syncFirstExchange': false });
+                }).then(function () {
+                    return push(provider, signal);
+                });
+            }
+            return done.then(function () {
+                return Promise.all([currentDoc(), isFirstExchange()]);
+            }).then(function (both) {
                 signal.throwIfAborted();
-                var done = chrome.storage.local.set({ 'syncLastPull': Date.now(), 'syncLastError': null });
-                if (!remote) {
-                    // nothing remote yet: seed it with our state
-                    return done.then(pushNow);
+                var m = NS.doc.merge(both[0], remote, both[1]);
+                var applyKeys = Object.keys(m.applyLocal);
+                var toSet = { 'syncStamps': m.stamps, 'syncFirstExchange': false };
+                applyKeys.forEach(function (k) { toSet[k] = m.applyLocal[k]; });
+                if (applyKeys.length) {
+                    markApplying(applyKeys);
                 }
-                return done.then(currentDoc).then(function (local) {
-                    signal.throwIfAborted();
-                    var m = NS.doc.merge(local, remote);
-                    var applyKeys = Object.keys(m.applyLocal);
-                    var toSet = { 'syncStamps': m.stamps };
-                    applyKeys.forEach(function (k) { toSet[k] = m.applyLocal[k]; });
-                    if (applyKeys.length) {
-                        markApplying(applyKeys);
+                return chrome.storage.local.set(toSet).then(function () {
+                    if (m.pushNeeded) {
+                        schedulePush();
                     }
-                    return chrome.storage.local.set(toSet).then(function () {
-                        if (m.pushNeeded) {
-                            schedulePush();
-                        }
-                    });
                 });
             });
         });
+    }
+
+    function pullNow() {
+        return withActiveProvider(pull);
     }
 
     // Import deliberately wins everywhere: imported keys get stamp = now.
@@ -208,7 +231,8 @@
         return oneAtATime(function () {
             return chrome.storage.local.set({
                 'syncProvider': id,
-                'syncOptions': id === 'browser'
+                'syncOptions': id === 'browser',
+                'syncFirstExchange': id !== 'off'
             });
         }).then(function () {
             if (id !== 'off') {
@@ -230,7 +254,8 @@
                 }
                 return chrome.storage.local.set(Object.assign({}, extra, {
                     'syncProvider': 'browser',
-                    'syncOptions': true
+                    'syncOptions': true,
+                    'syncFirstExchange': true
                 }));
             });
         }).then(pullNow);
@@ -268,6 +293,7 @@
                         return chrome.storage.local.set({
                             'syncProvider': 'off',
                             'syncOptions': false,
+                            'syncFirstExchange': false,
                             'syncLastPush': null,
                             'syncLastPull': null,
                             'syncLastError': null
