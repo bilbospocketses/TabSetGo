@@ -51,6 +51,8 @@ Historical release notes prior to this file live in [changes.txt](changes.txt).
   redirects need `<all_urls>`; only sync does. They quote Chrome's current
   permission warnings and no longer promise a focused address bar, which the
   browser decides.
+- docs: store-listing.md describes one upload. 4.1.1 is the first version to go
+  to the stores.
 - The welcome page's intro describes the sync picker, and its pictures are
   regenerated from the current options page.
 - test: the e2e suite no longer fails for running slow. Every fixed sleep
