@@ -88,6 +88,11 @@ Historical release notes prior to this file live in [changes.txt](changes.txt).
   sync had ever been on, because the flag there is never cleared. That
   replaced the redirect URL with an old one and turned the background mirror
   on again. Only a fresh install restores from `storage.sync` now.
+- A fresh install that took over Browser sync from the browser account showed
+  "Off" while the background mirror ran, so another machine's URL still arrived
+  and changes made here went nowhere. It now shows Browser sync, works both
+  ways, and brings the settings with their own change times, so it cannot
+  replace a newer one. A machine 4.1.0 left in that state is really off now.
 - A URL left empty on purpose (the Apps page) was replaced by an old synced
   one at the next new tab. Only a URL that is missing from `storage.local` is
   healed now, and saving an empty field stores the empty URL.

@@ -959,6 +959,29 @@ record('S13f "Not connected" shows next to an old error',
   /not connected/i.test(card) && card.includes('boom'), JSON.stringify(card.split('\n').filter((l) => /connected|boom/i.test(l))));
 await setState(ops, { local: { url: TARGET, syncProvider: 'off' } });
 
+// --- Scenario 18: a fresh install that takes over Browser sync shows it (S18b
+// and S18c, on a real install, are in the second browser below)
+// The engine's first step stores 'off' when no provider is stored. It is asked
+// for before and after the restore in one go, so a step that had already read
+// "none" would write its 'off' last if nothing kept the two apart.
+await setState(ops, {});
+const restored = await worker().evaluate(async () => {
+  const { engine } = self.TabSetGoSync;
+  if (!engine.restoreBrowserSync) return 'no restore in the engine';
+  await Promise.all([engine.status(), engine.restoreBrowserSync({}), engine.status()]);
+  return (await chrome.storage.local.get('syncProvider')).syncProvider;
+});
+record("S18a the engine's late 'off' never overwrites a restored Browser sync", restored === 'browser', `provider=${restored}`);
+// What such an install left behind in 4.1.0: "Off" on the page, the mirror on.
+await setState(ops, { local: { url: TARGET, syncProvider: 'off', syncOptions: true } });
+await ops.reload();
+await optionsReady(ops, TARGET);
+store = await readStorage(ops);
+record('S18d "Off" on the page means the background mirror is off too',
+  (await selectedProvider()) === 'off' && store.local.syncOptions === false,
+  `picker=${await selectedProvider()} syncOptions=${store.local.syncOptions}`);
+await setState(ops, { local: { url: TARGET, syncProvider: 'off' } });
+
 // --- Scenario 14: the cloud sign-in's browser API is there
 const redirectUrl = await worker().evaluate(() =>
   (chrome.identity ? chrome.identity.getRedirectURL('dropbox') : 'no chrome.identity'));
@@ -1030,15 +1053,20 @@ for (const item of ['manifest.json', 'main.html', 'options.html', 'welcome.html'
   cpSync(join(EXT_PATH, item), join(copy, item), { recursive: true });
 }
 const shipped = JSON.parse(readFileSync(join(copy, 'manifest.json'), 'utf8'));
-const second = await chromium.launchPersistentContext(join(work, 'profile'), {
-  channel: 'chromium',
-  headless: true,
-  ignoreDefaultArgs: ['--disable-extensions'],
-  args: ['--enable-unsafe-extension-debugging'],
-});
-second.setDefaultTimeout(HANG_MS);
-second.setDefaultNavigationTimeout(HANG_MS);
-const cdp = await second.browser().newBrowserCDPSession();
+let second;
+let cdp;
+async function openSecond() {
+  second = await chromium.launchPersistentContext(join(work, 'profile'), {
+    channel: 'chromium',
+    headless: true,
+    ignoreDefaultArgs: ['--disable-extensions'],
+    args: ['--enable-unsafe-extension-debugging'],
+  });
+  second.setDefaultTimeout(HANG_MS);
+  second.setDefaultNavigationTimeout(HANG_MS);
+  cdp = await second.browser().newBrowserCDPSession();
+}
+await openSecond();
 async function loadVersion(version, extraRights = []) {
   writeFileSync(join(copy, 'manifest.json'),
     JSON.stringify({ ...shipped, version, permissions: [...shipped.permissions, ...extraRights] }));
@@ -1151,6 +1179,55 @@ state = await updateTo('4.1.0.3', {
 record('S17f an update keeps browser sync on for a person who has it on',
   state.local.syncProvider === 'browser' && state.local.syncOptions === true && state.local.url === 'https://mine.example/',
   `provider=${state.local.syncProvider} syncOptions=${state.local.syncOptions} local.url=${JSON.stringify(state.local.url)}`);
+
+// S18b, S18c: a machine that has nothing yet, while the browser account holds
+// Browser sync from another one. Loaded into a new start of the browser, the
+// copy is a fresh install; its storage.sync is still there, as the browser's
+// own sync would have brought it. The raw url is older than the one in the
+// sync document, so a restore that stamped it "now" would push it over that.
+async function freshInstall(sync) {
+  await inExtension(copyId, async (sync) => {
+    await chrome.storage.local.set({ syncOptions: false, syncProvider: 'off', url: 'https://gone.example/' });
+    await chrome.storage.sync.clear();
+    await chrome.storage.sync.set(sync);
+    await chrome.storage.local.clear();
+  }, sync);
+  // Clearing a synced key arms the engine's push, whose first step stores
+  // 'off' again. Once that is there the engine is idle, and stays so when
+  // the rest, which holds no synced key, is cleared too.
+  await waitFor('the engine to go idle before the reinstall', async () => (await stored(copyId)).local.syncProvider === 'off');
+  await inExtension(copyId, () => chrome.storage.local.clear());
+  const left = Object.keys((await stored(copyId)).local);
+  if (left.length) throw new Error(`precondition failed: storage.local still has ${left}`);
+  await second.close();
+  await openSecond();
+  await loadVersion(shipped.version);
+  await waitFor('the fresh install to be handled (local.lastInstall)', async () => !!(await stored(copyId)).local.lastInstall);
+}
+await freshInstall({
+  url: 'https://older.example/', syncOptions: true, lastInstall: 5,
+  syncDoc: { version: 1, updatedAt: 1000, settings: { url: 'https://newer.example/' }, stamps: { url: 1000 } },
+});
+await waitFor('the address from the browser account', async () => !!(await stored(copyId)).local.url);
+const picker = await second.newPage();
+await picker.goto(`chrome-extension://${copyId}/options.html`);
+await optionsReady(picker);
+const picked = await picker.evaluate(() => document.querySelector('.provider-list input:checked')?.value);
+await picker.close();
+state = await stored(copyId);
+record('S18b a fresh install that takes over Browser sync shows it as picked',
+  picked === 'browser' && state.local.syncProvider === 'browser' && state.local.syncOptions === true,
+  `picker=${picked} provider=${state.local.syncProvider} syncOptions=${state.local.syncOptions}`);
+// An edit here must reach the account (that is what picked means), and the push
+// that carries it must not carry an older address with it.
+await inExtension(copyId, () => chrome.storage.local.set({ 'always-tab-update': true }));
+await waitFor("the new machine's edit to reach the browser account",
+  async () => (await stored(copyId)).sync.syncDoc?.settings?.['always-tab-update'] === true);
+state = await stored(copyId);
+record("S18c a fresh install does not replace the other machine's newer address",
+  state.local.url === 'https://newer.example/' && state.sync.syncDoc.settings.url === 'https://newer.example/' &&
+    state.sync.syncDoc.settings['always-tab-update'] === true,
+  `local.url=${JSON.stringify(state.local.url)} sync.url=${JSON.stringify(state.sync.syncDoc.settings.url)} edit=${state.sync.syncDoc.settings['always-tab-update']}`);
 
 await second.close();
 files.close();

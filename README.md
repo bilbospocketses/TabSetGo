@@ -58,7 +58,8 @@ showed the built-in apps page instead
 
 TabSetGo makes the settings store self-healing (the new tab page falls back to
 the synced copy and repairs local storage), saves always write the store the
-new tab page actually reads, and sync is off until you pick a provider. See
+new tab page actually reads, and makes sync strictly opt-in — other machines
+can no longer overwrite your URL while sync is off. See
 [CHANGELOG.md](CHANGELOG.md) for the full list.
 
 ## Install

@@ -115,13 +115,16 @@ chrome.runtime.onInstalled.addListener(function (details) {
                 // good once browser sync was ever on, so restoring here put an
                 // old address back and turned sync on again.
                 if (details.reason === "install" && query["syncOptions"]) {
-                    log("saving sync option setup");
+                    log("restoring browser sync");
                     allOptions.forEach(function (elem) {
-                        options[elem] = query[elem];
+                        // the engine's first pull brings the synced settings
+                        if (self.TabSetGoSync.doc.SETTINGS_KEYS.indexOf(elem) === -1) {
+                            options[elem] = query[elem];
+                        }
                     });
 
                     options["lastInstall"] = current;
-                    save(options, "local");
+                    self.TabSetGoSync.engine.restoreBrowserSync(options);
                 } else if(details.reason === "install") {
                     // User hasn't previously installed, save defaults
                     log("saving initial setup (not syncing)");

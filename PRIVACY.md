@@ -62,11 +62,10 @@ After you disconnect a provider, nothing more is sent to it. What is already
 there stays there; delete it at the provider if you want it gone. Turning
 Browser sync off also leaves its copy in your browser account's storage.
 
-TabSetGo uses that Browser sync copy in two cases even while sync is off: on a
-fresh install, and when this machine has lost its new tab address. After a
-fresh install that found Browser sync turned on in your account, this machine
-also follows later changes to that copy, and notes there when it was last
-updated, although the options page shows sync as off.
+If Browser sync was ever on in your browser account, a fresh install takes
+those settings over and turns Browser sync on here too. The options page shows
+it, and you can turn it off there. While sync is off, TabSetGo uses the Browser
+sync copy only when this machine has lost its new tab address.
 
 Up to version 4.1.0, the Apps page's display settings were kept in
 `chrome.storage.sync`, also with sync off. Version 4.1.1 copies them to this

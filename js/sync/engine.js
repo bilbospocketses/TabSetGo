@@ -20,12 +20,26 @@
         return requests[id].signal;
     }
 
+    // Whatever reads the provider and then writes it runs here, one at a time.
+    // Otherwise a step that had read "no provider yet" could write its 'off'
+    // over a provider that was stored in between.
+    var providerWork = Promise.resolve();
+    function oneAtATime(work) {
+        var run = providerWork.then(work);
+        providerWork = run.catch(function () {});
+        return run;
+    }
+
     // The legacy opt-in flag maps onto the browser provider; every other
     // provider (or none) keeps syncOptions false so the 4.0.x background
     // mirror and install-time restore stay strictly scoped to browser sync.
     // Always re-reads storage (no memo): storage can be cleared while the
     // worker is alive, and the check is one cheap read.
     function ensureMigrated() {
+        return oneAtATime(migrate);
+    }
+
+    function migrate() {
         return chrome.storage.local.get(['syncProvider', 'syncOptions']).then(function (items) {
             var updates = {};
             var enabled = items.syncOptions === true || items.syncOptions === 'true';
@@ -35,6 +49,10 @@
             }
             if (items.syncProvider === undefined) {
                 updates.syncProvider = enabled ? 'browser' : 'off';
+            } else if (enabled && items.syncProvider !== 'browser') {
+                // 4.1.0 left this behind on a fresh install: the page said
+                // "Off" while the background mirror ran. The page is right.
+                updates.syncOptions = false;
             }
             if (Object.keys(updates).length) {
                 return chrome.storage.local.set(updates);
@@ -187,14 +205,35 @@
         if (!valid) {
             return Promise.reject(new Error('unknown provider: ' + id));
         }
-        return chrome.storage.local.set({
-            'syncProvider': id,
-            'syncOptions': id === 'browser'
+        return oneAtATime(function () {
+            return chrome.storage.local.set({
+                'syncProvider': id,
+                'syncOptions': id === 'browser'
+            });
         }).then(function () {
             if (id !== 'off') {
                 return pullNow();
             }
         });
+    }
+
+    // A fresh install, and the browser account has Browser sync from another
+    // machine: turn it on here too, so that the options page shows what runs.
+    // `extra` is stored along with it. The synced settings are not among them:
+    // the pull brings those with their own change times, while a plain write
+    // would stamp them "now" and win over a newer value of the other machine.
+    function restoreBrowserSync(extra) {
+        return oneAtATime(function () {
+            return chrome.storage.local.get(['syncProvider']).then(function (items) {
+                if (items.syncProvider && items.syncProvider !== 'off') {
+                    return;     // already connected to something: leave it
+                }
+                return chrome.storage.local.set(Object.assign({}, extra, {
+                    'syncProvider': 'browser',
+                    'syncOptions': true
+                }));
+            });
+        }).then(pullNow);
     }
 
     // Connect stores the sign-in, then turns the provider on, unless the person
@@ -223,17 +262,19 @@
         signalFor(id);
         requests[id].abort();
         return ensureMigrated().then(function () {
-            return chrome.storage.local.get(['syncProvider']);
-        }).then(function (items) {
-            if (items.syncProvider === id) {
-                return chrome.storage.local.set({
-                    'syncProvider': 'off',
-                    'syncOptions': false,
-                    'syncLastPush': null,
-                    'syncLastPull': null,
-                    'syncLastError': null
+            return oneAtATime(function () {
+                return chrome.storage.local.get(['syncProvider']).then(function (items) {
+                    if (items.syncProvider === id) {
+                        return chrome.storage.local.set({
+                            'syncProvider': 'off',
+                            'syncOptions': false,
+                            'syncLastPush': null,
+                            'syncLastPull': null,
+                            'syncLastError': null
+                        });
+                    }
                 });
-            }
+            });
         }).then(function () {
             return provider.disconnect();
         }).finally(function () {
@@ -363,6 +404,7 @@
         'pushNow': pushNow,
         'importDoc': importDoc,
         'setProvider': setProvider,
+        'restoreBrowserSync': restoreBrowserSync,
         'status': status
     };
 })();
