@@ -1432,6 +1432,44 @@ record('S22g a removed document is no change to take: the address here stays',
 await worker().evaluate(() => {
   Object.assign(self.TabSetGoSync.providers.get('browser'), self.__real);
 });
+
+// --- Scenario 27: what the background mirror copies, and when it runs
+await browserSyncOn(HERE, 5000);
+await arrives(OTHER, 9000);
+await waitFor('the newer document to be taken', async () => (await localState(ops)).url === OTHER);
+await quiet();
+const withDoc = await localState(ops);
+// a document of a later kind, which this version can't read: its plain keys count
+await ops.evaluate((sync) => chrome.storage.sync.set(sync), { url: FILLED, syncDoc: { version: 2, something: 'else' } });
+await waitFor('the plain key beside it to be mirrored', async () => (await localState(ops)).url === FILLED);
+await quiet();
+const withLater = await localState(ops);
+record('S27a the sync document itself is never copied into storage.local',
+  !('syncDoc' in withDoc) && !('syncDoc' in withLater) && withLater.url === FILLED,
+  `after a document=${'syncDoc' in withDoc} after one of a later version=${'syncDoc' in withLater}`);
+
+// 4.1.0 could leave the mirror's flag on with another provider, or none, in
+// use. The plain key arrives before the engine has had reason to tidy up.
+async function plainKeyArrives(state) {
+  await setState(ops, { local: { url: HERE, syncProvider: 'off' } });
+  await drainEngine({ empty: false });
+  await ops.evaluate(async (state) => {
+    await chrome.storage.local.remove('syncProvider');
+    await chrome.storage.local.set(state);
+  }, state);
+  await ops.evaluate((url) => chrome.storage.sync.set({ url }), OTHER);
+  await quiet();
+  return (await localState(ops)).url;
+}
+const mirroredFor = {
+  off: await plainKeyArrives({ syncOptions: true, syncProvider: 'off' }),
+  webdav: await plainKeyArrives({ syncOptions: true, syncProvider: 'webdav' }),
+  browser: await plainKeyArrives({ syncOptions: true, syncProvider: 'browser' }),
+  'just updated from 4.0': await plainKeyArrives({ syncOptions: true }),
+};
+record('S27b the mirror runs only while Browser sync is the provider, or on a machine just updated from 4.0',
+  mirroredFor.off === HERE && mirroredFor.webdav === HERE &&
+    mirroredFor.browser === OTHER && mirroredFor['just updated from 4.0'] === OTHER, JSON.stringify(mirroredFor));
 await setState(ops, { local: { url: TARGET, syncProvider: 'off' } });
 
 // --- Scenario 20: the WebDAV password and the cloud tokens are stored encrypted

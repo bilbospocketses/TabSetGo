@@ -151,11 +151,15 @@ chrome.storage.onChanged.addListener(function (changes, namespace) {
     // With a private window open, the worker of the normal windows does this;
     // it hears the same change.
     if (self.TabSetGoSync.secrets.inPrivateWindow()) return;
-    retrieve("syncOptions", "local", function (items) {
+    retrieve(["syncOptions", "syncProvider"], "local", function (items) {
         // sync is opt-in: mirror incoming sync changes only when enabled.
         // (The old loose-equality check let boolean false through, so other
         // machines could clobber local settings with sync turned off.)
-        var syncEnabled = items.syncOptions === true || items.syncOptions === "true";
+        // The provider counts too: 4.1.0 could leave the flag on with another
+        // one, or none, in use. A machine just updated from 4.0 has only the
+        // flag until the engine has stored its provider.
+        var syncEnabled = (items.syncOptions === true || items.syncOptions === "true") &&
+            (items.syncProvider === undefined || items.syncProvider === "browser");
         if (!syncEnabled || namespace !== "sync") return;
 
         // A machine with 4.1 or later sends a document with the change times of
@@ -165,9 +169,10 @@ chrome.storage.onChanged.addListener(function (changes, namespace) {
         var doc = changes.syncDoc && changes.syncDoc.newValue;
         var hasTimes = !!doc && doc.version === 1;
 
+        // The document itself is the engine's to read, from storage.sync.
         var saveObj = {};
         for (var key in changes) {
-            if (changes.hasOwnProperty(key) &&
+            if (changes.hasOwnProperty(key) && key !== "syncDoc" &&
                 !(hasTimes && self.TabSetGoSync.doc.SETTINGS_KEYS.indexOf(key) !== -1)) {
                 var change = changes[key];
                 log('background.js: "%s|%s" changed. "%s" -> "%s"',

@@ -102,6 +102,10 @@ Historical release notes prior to this file live in [changes.txt](changes.txt).
   sync had ever been on, because the flag there is never cleared. That
   replaced the redirect URL with an old one and turned the background mirror
   on again. Only a fresh install restores from `storage.sync` now.
+- The background mirror ran on its old flag alone, which 4.1.0 could leave on
+  with another provider, or none, in use. It runs for Browser sync only now, and
+  no longer copies the sync document into `storage.local`, where nothing read
+  it.
 - With a private window open, two workers served one storage: each took what the
   other had pulled for an edit made here, gave it the current time and sent it
   back, so it could win over a newer change of another machine. Only the worker
