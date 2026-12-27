@@ -9,7 +9,7 @@ Historical release notes prior to this file live in [changes.txt](changes.txt).
 
 ## [Unreleased]
 
-## [4.1.1] - 2026-12-26
+## [4.1.1] - 2026-12-27
 
 ### Added
 
