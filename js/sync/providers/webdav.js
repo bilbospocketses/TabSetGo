@@ -98,7 +98,11 @@
                         if (!res.ok) {
                             throw new Error('WebDAV GET failed: ' + res.status);
                         }
-                        return res.json();
+                        return res.text();
+                    }).then(function (text) {
+                        // A full server can refuse an upload and leave a file
+                        // of 0 bytes, which is no file yet either.
+                        return text ? JSON.parse(text) : null;
                     });
             });
         },

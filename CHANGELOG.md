@@ -154,9 +154,9 @@ Historical release notes prior to this file live in [changes.txt](changes.txt).
 - An upload that failed was shown as "Last synced", because the next read that
   worked removed the error. The error stays now until an upload has worked or
   none is needed, and the open options page shows how the upload went.
-- Synced folder: an upload cut off before it had written anything left an empty
-  file, and sync with that folder then stopped with an error. An empty file
-  counts as none now.
+- Synced folder and WebDAV: an upload that broke off before anything was written
+  could leave an empty file, and sync with that provider then stopped with an
+  error. An empty file counts as none now.
 - Loading a settings file said "Options saved!" when the file was not one of
   TabSetGo's, and nothing at all when it was not JSON. The options page now says
   that it was not loaded.

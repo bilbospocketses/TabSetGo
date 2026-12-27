@@ -1982,6 +1982,20 @@ await ops.evaluate(async () => {
   await (await navigator.storage.getDirectory()).removeEntry('tabsetgo-settings.json');
 });
 
+// The same on a WebDAV server, at a first connect: the disk was full, so the
+// upload is refused, and a file of 0 bytes is what it leaves.
+halfFile = null;
+halfRefuses = 507;
+await beforeConnect(FILLED, 1000);
+await connectHalf();
+const whenFull = (await localState(ops)).syncLastError;
+halfFile = '';
+halfRefuses = 0;
+await syncIt();
+const overBlank = { before: whenFull, file: halfFile, error: (await localState(ops)).syncLastError };
+record('S31h an empty file on a WebDAV server is no file yet, either: the first connect goes on and ends the error',
+  /507/.test(overBlank.before) && overBlank.file.includes(FILLED) && !overBlank.error, JSON.stringify(overBlank));
+
 // A file unchanged for 30 days, from a server that says so and gives no rule for
 // keeping it: a browser may then answer a read for 3 days from what it has.
 halfHeaders = { 'Last-Modified': new Date(Date.now() - 30 * 86400_000).toUTCString() };
@@ -2330,6 +2344,7 @@ const duringError = await localState(ops);
 const sentDuring = vaultSeen.length;
 await breakIndexedDb(false);
 await syncNow();
+await waitFor('the upload that follows to end the error', async () => !(await localState(ops)).syncLastError);
 store = await readStorage(ops);
 record('S20g a passing IndexedDB error sends nothing, throws nothing away, and is over by itself',
   sentDuring === 0 && JSON.stringify(duringError.webdavConfig) === sealedNow && !!duringError.syncLastError &&
@@ -2365,6 +2380,7 @@ const damaged = await whenUnreadable();
 const backTwice = await connectVault('dav-secret-1');
 vaultSeen.length = 0;
 await syncNow();
+await waitFor('the upload that follows to end the error', async () => !(await localState(ops)).syncLastError);
 record('S20h with the key gone or the data damaged, the page asks to connect again and nothing is sent',
   saysReconnect(noKey) && noKey.keys === 0 && saysReconnect(damaged), JSON.stringify({ noKey, damaged }));
 record('S20i connecting again works', backAgain?.ok === true && worksAgain && backTwice?.ok === true &&
