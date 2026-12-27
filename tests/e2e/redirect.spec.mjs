@@ -1245,34 +1245,45 @@ record('S20c the same password is encrypted with a fresh 12-byte IV every time',
   ivBytes.join() === '12,12' && boxes[0].iv !== boxes[1].iv && boxes[0].data !== boxes[1].data,
   `iv bytes=${ivBytes.join()} different=${boxes[0].iv !== boxes[1].iv}`);
 
-// The worker and a page start without a key at the same moment. Each one is
-// held right after it has made a key of its own, until the other has too.
+// The worker and a page both start without a key. The page has found none and
+// made its own, and is held there until the worker, which finds none either,
+// has made one too and encrypted with it. Only then does the page go on to
+// store its key: it must drop it and use the worker's.
 await forgetKey();
-const keyRace = async () => {
-  const vault = self.TabSetGoSync?.secrets;
-  if (!vault) return null;
-  const make = crypto.subtle.generateKey.bind(crypto.subtle);
+await ops.addScriptTag({ url: `chrome-extension://${extId}/js/sync/secrets.js` }).catch(() => {});
+await worker().evaluate(() => {
   const channel = new BroadcastChannel('key-race');
-  const other = new Promise((resolve) => {
-    channel.onmessage = (m) => { if (m.data === 'made') { channel.postMessage('seen'); resolve(); } else resolve(); };
+  self.__race = new Promise((resolve) => {
+    channel.onmessage = async () => {
+      const box = self.TabSetGoSync.secrets ? await self.TabSetGoSync.secrets.seal('race', 'other-secret-1') : null;
+      channel.postMessage('sealed');
+      resolve(box);
+    };
   });
+});
+const boxOfPage = await ops.evaluate(async () => {
+  const vault = self.TabSetGoSync?.secrets;
+  const channel = new BroadcastChannel('key-race');
+  const sealed = new Promise((resolve) => { channel.onmessage = resolve; });
+  if (!vault) { channel.postMessage('made'); return null; }
+  const make = crypto.subtle.generateKey.bind(crypto.subtle);
   crypto.subtle.generateKey = async (...args) => {
     const key = await make(...args);
     channel.postMessage('made');
-    await other;
+    await sealed;
     return key;
   };
   try { return await vault.seal('race', 'other-secret-1'); } finally { delete crypto.subtle.generateKey; channel.close(); }
-};
-await ops.addScriptTag({ url: `chrome-extension://${extId}/js/sync/secrets.js` }).catch(() => {});
-const sealedBoth = await Promise.all([worker().evaluate(keyRace), ops.evaluate(keyRace)]);
-const openBoth = (boxes) => Promise.all(boxes.map((b) => self.TabSetGoSync.secrets.open('race', b)));
+});
+const sealedBoth = [await worker().evaluate(() => self.__race), boxOfPage];
+const openBoth = (boxes) => Promise.all(boxes.map((b) =>
+  self.TabSetGoSync.secrets.open('race', b).catch((e) => e.kind)));
 const openedByWorker = sealedBoth[0] && sealedBoth[1] ? await worker().evaluate(openBoth, sealedBoth) : [];
 const openedByPage = sealedBoth[0] && sealedBoth[1] ? await ops.evaluate(openBoth, sealedBoth) : [];
 const oneKey = await keyFacts();
 record('S20d worker and page starting without a key end up with one, and nothing is encrypted with another',
   [...openedByWorker, ...openedByPage].join() === Array(4).fill('other-secret-1').join() && oneKey?.count === 1,
-  `keys=${oneKey?.count} readable by both=${openedByWorker.length + openedByPage.length} of 4`);
+  `keys=${oneKey?.count} opened=${[...openedByWorker, ...openedByPage].map((v) => (v === 'other-secret-1' ? 'yes' : v)).join()}`);
 
 // Plain sign-ins of an earlier version, sync off: a worker start is enough.
 const PLAIN_TOKENS = {
