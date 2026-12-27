@@ -1321,16 +1321,60 @@ lateDav.close();
 // --- Scenario 22: Browser sync is on and another machine's change arrives. With
 // a sync document the change times decide; a machine with 4.0 sends none.
 // The worker counts what the browser provider is asked for, and `quiet` waits
-// until a push armed by now would have had its turn: a timer set after the
-// engine's, with the same delay, then the storage calls such a push makes.
-const quiet = () => worker().evaluate(async () => {
-  const settle = async () => { for (let i = 0; i < 4; i++) await chrome.storage.local.get(null); };
-  await settle();
-  // timing: allow -- absence window; armed after the engine's own 2 s push timer with the same delay, so a push armed by now has fired first
-  await new Promise((r) => setTimeout(r, 2000));
-  await settle();
-  return { pulls: self.__pulls, pushes: self.__pushes };
+// until a push armed by now has had its turn and has ended: a timer set after
+// the engine's, with the same delay, then the end of all the worker has under
+// way. That is known, not guessed: the engine's work is one chain of storage
+// calls and of pushes and pulls of the provider in use (a push holds all it
+// needs, the request included), and each of those is kept in a list until it
+// has ended. A round trip to storage lets what follows one start.
+await worker().evaluate(() => {
+  const { local, sync } = chrome.storage;
+  const trip = [sync.get.bind(sync), local.get.bind(local)];
+  const underWay = new Set();
+  const follow = (target, name) => {
+    const real = target[name];
+    target[name] = function (...args) {
+      const last = args.length - 1;
+      let answer;
+      let call;
+      if (typeof args[last] === 'function') {
+        const callback = args[last];
+        call = new Promise((ended) => { args[last] = (...a) => { try { callback(...a); } finally { ended(); } }; });
+        answer = real.apply(target, args);
+      } else {
+        call = answer = real.apply(target, args);
+      }
+      const entry = Promise.resolve(call).catch(() => {}).then(() => { underWay.delete(entry); });
+      underWay.add(entry);
+      return answer;
+    };
+  };
+  for (const area of [local, sync]) for (const name of ['get', 'set', 'remove']) follow(area, name);
+  for (const id of ['browser', 'webdav']) for (const name of ['pull', 'push']) follow(self.TabSetGoSync.providers.get(id), name);
+  self.__allEnded = async () => {
+    do {
+      await Promise.all(underWay);
+      for (const get of trip) await get('nothing');
+    } while (underWay.size);
+  };
 });
+async function quiet() {
+  const counts = await worker().evaluate(async (hangMs) => {
+    let guard;
+    // timing: allow -- hang guard, cleared when the turn has ended; it trips only if something under way never ends, and is then a failure
+    const expired = new Promise((r) => { guard = setTimeout(() => r(null), hangMs); });
+    const turn = async () => {
+      await self.__allEnded();
+      // timing: allow -- absence window; armed after the engine's own 2 s push timer with the same delay, so a push armed by now has fired first
+      await new Promise((r) => setTimeout(r, 2000));
+      await self.__allEnded();
+      return { pulls: self.__pulls, pushes: self.__pushes };
+    };
+    try { return await Promise.race([turn(), expired]); } finally { clearTimeout(guard); }
+  }, HANG_MS);
+  if (!counts) hung('what the worker has under way to end');
+  return counts || {};
+}
 const HERE = 'https://here.example/';
 async function browserSyncOn(url, at) {
   await setState(ops, { local: { url, syncProvider: 'off' } });
@@ -1470,6 +1514,19 @@ const mirroredFor = {
 record('S27b the mirror runs only while Browser sync is the provider, or on a machine just updated from 4.0',
   mirroredFor.off === HERE && mirroredFor.webdav === HERE &&
     mirroredFor.browser === OTHER && mirroredFor['just updated from 4.0'] === OTHER, JSON.stringify(mirroredFor));
+
+// A 4.0 machine keeps more in storage.sync: its sync switch and its Apps page's
+// settings. Only the address of what arrives here is one of the synced settings.
+await setState(ops, { local: { url: HERE, syncProvider: 'off' } });
+await drainEngine({ empty: false });
+await ops.evaluate(() => chrome.storage.local.set({ syncProvider: 'browser', syncOptions: true, 'old.apps.setting': 'mine' }));
+await ops.evaluate((url) => chrome.storage.sync.set({ url, syncOptions: false, 'old.apps.setting': 'theirs' }), OTHER);
+await waitFor('the plain key to be mirrored', async () => (await localState(ops)).url === OTHER);
+await quiet();
+const beside = await localState(ops);
+record("S27c the mirror copies the synced settings only, not another machine's sync switch or Apps page settings",
+  beside.url === OTHER && beside.syncOptions === true && beside['old.apps.setting'] === 'mine',
+  `url=${JSON.stringify(beside.url)} syncOptions=${beside.syncOptions} apps=${beside['old.apps.setting']}`);
 await setState(ops, { local: { url: TARGET, syncProvider: 'off' } });
 
 // --- Scenario 28: equal change times, and edits that no pull may undo
@@ -1836,6 +1893,253 @@ record("S30c the timer of an earlier write of a value leaves a later write of it
 await worker().evaluate(() => { Object.assign(self.TabSetGoSync.providers.get('browser'), self.__real); });
 await setState(ops, { local: { url: TARGET, syncProvider: 'off' } });
 sharedDav.close();
+
+// --- Scenario 31: exchanges that work by half. The server answers reads and
+// refuses uploads, as with a folder that is not there yet, a read-only share or
+// a full disk; the file is there and empty; or the answer to a read is one that
+// the browser may keep.
+let halfFile = null;
+let halfRefuses = 0; // the status each PUT is answered with; 0 takes it
+let halfHeaders = {};
+const halfRequests = []; // { method, url } in order of arrival
+const halfDav = createServer((req, res) => {
+  const chunks = [];
+  req.on('data', (c) => chunks.push(c));
+  req.on('end', () => {
+    const body = Buffer.concat(chunks).toString('utf8');
+    halfRequests.push({ method: req.method, url: req.method === 'PUT' ? JSON.parse(body).settings.url : undefined });
+    if (req.method === 'PUT') {
+      if (!halfRefuses) halfFile = body;
+      res.statusCode = halfRefuses || 201;
+      res.end();
+    } else {
+      Object.entries(halfHeaders).forEach(([name, value]) => res.setHeader(name, value));
+      res.statusCode = halfFile === null ? 404 : 200;
+      res.end(halfFile || '');
+    }
+  });
+});
+await new Promise((r) => halfDav.listen(0, '127.0.0.1', r));
+const halfOpts = (path = 'sync') => ({ baseUrl: `http://127.0.0.1:${halfDav.address().port}/${path}`, username: 'u', appPassword: 'p' });
+const connectHalf = (path) => ops.evaluate((opts) =>
+  chrome.runtime.sendMessage({ type: 'tabsetgo-sync-connect', id: 'webdav', opts }), halfOpts(path));
+const halfUrl = () => (halfFile === null ? null : JSON.parse(halfFile).settings.url);
+
+// This machine's address is empty and newer. Its first upload is refused; then
+// another machine has put its address there, and the next exchange comes by each
+// of the ways there are.
+async function afterRefused(comes) {
+  halfFile = null;
+  halfRefuses = 409;
+  await beforeConnect('', 5000);
+  await connectHalf();
+  const error = (await localState(ops)).syncLastError;
+  halfFile = JSON.stringify(remoteDoc(FILLED, 1000));
+  halfRefuses = 0;
+  halfRequests.length = 0;
+  await comes();
+  await waitFor('the next exchange to settle the address', async () => (await localState(ops)).url === FILLED || halfUrl() === '');
+  await quiet();
+  return {
+    error, url: (await localState(ops)).url, file: halfUrl(), emptySent: halfRequests.filter((r) => r.url === '').length,
+  };
+}
+const nextExchange = {
+  'Sync now': await afterRefused(() => syncIt()),
+  'the alarm': await afterRefused(() => worker().evaluate(() => chrome.alarms.create('tabsetgo-sync', { when: Date.now() }))),
+  'a pending push': await afterRefused(() => ops.evaluate(() => chrome.storage.local.set({ theme: 'dark' }))),
+};
+record('S31a a first connect whose upload was refused is still the first one: the filled address of another machine wins',
+  Object.values(nextExchange).every((r) => /409/.test(r.error) && r.url === FILLED && r.file === FILLED && r.emptySent === 0),
+  JSON.stringify(nextExchange));
+
+// The synced folder: the extension's own private folder, as in S13e.
+const folderFile = (text) => ops.evaluate(async (text) => {
+  const dir = await navigator.storage.getDirectory();
+  const file = await dir.getFileHandle('tabsetgo-settings.json', { create: true });
+  if (text !== undefined) {
+    const writable = await file.createWritable();
+    await writable.write(text);
+    await writable.close();
+  }
+  return (await file.getFile()).text();
+}, text);
+await beforeConnect(FILLED, 1000);
+await folderHandle(true);
+await folderFile('');
+await turnOn('folder');
+const overEmpty = { file: await folderFile(), error: (await localState(ops)).syncLastError };
+record('S31b an empty file in the synced folder, as an upload cut off in the middle leaves it, is no file yet',
+  !overEmpty.error && overEmpty.file.includes(FILLED), JSON.stringify(overEmpty));
+await folderFile('{"version":1,');
+await syncIt();
+await quiet();
+const overDamaged = { file: await folderFile(), error: (await localState(ops)).syncLastError };
+record('S31c a damaged file there is an error and is not written over',
+  !!overDamaged.error && overDamaged.file === '{"version":1,', JSON.stringify(overDamaged));
+await ops.evaluate(async () => {
+  await chrome.runtime.sendMessage({ type: 'tabsetgo-sync-disconnect', id: 'folder' });
+  await (await navigator.storage.getDirectory()).removeEntry('tabsetgo-settings.json');
+});
+
+// A file unchanged for 30 days, from a server that says so and gives no rule for
+// keeping it: a browser may then answer a read for 3 days from what it has.
+halfHeaders = { 'Last-Modified': new Date(Date.now() - 30 * 86400_000).toUTCString() };
+halfFile = JSON.stringify(remoteDoc(HERE, 1000));
+await beforeConnect(HERE, 1000);
+halfRequests.length = 0;
+await connectHalf('kept');
+const readsAtConnect = halfRequests.length;
+halfFile = JSON.stringify(remoteDoc(OTHER, 2000));
+await syncIt();
+store = await readStorage(ops);
+record('S31d every read asks the server, so a change is seen though the browser could answer with the old file',
+  readsAtConnect === 2 && halfRequests.map((r) => r.method).join() === 'GET,GET,GET' && store.local.url === OTHER,
+  `reads at connect=${readsAtConnect} requests in all=${halfRequests.map((r) => r.method).join()} local.url=${JSON.stringify(store.local.url)}`);
+halfHeaders = {};
+
+// The options page is open and the person is typing. What the page says of the
+// last sync follows the upload, which ends seconds after the page was drawn.
+const syncLine = () => ops.evaluate(() => document.querySelector('.sync-actions .hint').textContent);
+const lineSays = (start) => waitFor(`the options page to say "${start}"`, async () => (await syncLine()).startsWith(start));
+const PUT_REFUSED = 'Last sync problem: WebDAV PUT failed: 507';
+await beforeConnect(HERE, 5000);
+halfFile = JSON.stringify(remoteDoc(OTHER, 1000));
+halfRefuses = 507;
+await ops.evaluate((cfg) => chrome.storage.local.set({ webdavConfig: cfg, syncProvider: 'webdav', syncFirstExchange: false }), halfOpts());
+await ops.reload();
+await optionsReady(ops, HERE);
+await ops.fill('input[name="url"]', 'https://half-typed');
+await quiet();
+const firstLine = (await lineSays(PUT_REFUSED)) && await syncLine();
+await ops.evaluate(() => {
+  window.__errors = [];
+  chrome.storage.onChanged.addListener((c, ns) => { if (ns === 'local' && c.syncLastError) window.__errors.push(c.syncLastError.newValue ?? null); });
+});
+await worker().evaluate(() => self.TabSetGoSync.engine.pullNow());
+const lineMeanwhile = await syncLine();
+await quiet();
+const errorsMeanwhile = await ops.evaluate(() => window.__errors.length);
+halfRefuses = 0;
+await worker().evaluate(() => self.TabSetGoSync.engine.pullNow());
+await quiet();
+const uploaded = (await lineSays('Last synced ')) && await syncLine();
+const typed = await ops.inputValue('input[name="url"]');
+record('S31e a refused upload shows as a problem until one has worked, and the form is left as it is',
+  firstLine === PUT_REFUSED && lineMeanwhile === PUT_REFUSED && errorsMeanwhile === 0 && !!uploaded &&
+    halfUrl() === HERE && typed === 'https://half-typed',
+  JSON.stringify({ firstLine, lineMeanwhile, errorsMeanwhile, uploaded, typed }));
+
+// Connect, with the error of an earlier provider still there.
+await beforeConnect(HERE, 5000);
+await ops.evaluate(() => chrome.storage.local.set({ syncLastError: 'boom' }));
+await ops.reload();
+await optionsReady(ops, HERE);
+halfFile = null;
+halfRefuses = 507;
+await connectHalf();
+const connectRefused = (await lineSays(PUT_REFUSED)) && await syncLine();
+halfRefuses = 0;
+await connectHalf();
+const connectWorked = (await lineSays('Last synced ')) && await syncLine();
+record('S31f after Connect the page shows how its upload went, and no older error',
+  !!connectRefused && !!connectWorked && halfUrl() === HERE, JSON.stringify({ connectRefused, connectWorked }));
+
+// What an import in a private window leaves for this worker, twice: the second
+// is there before the time of the first is stored, and its own can't be stored.
+await beforeConnect(HERE, 1000);
+await worker().evaluate(() => {
+  const area = chrome.storage.local;
+  const real = area.set;
+  self.__stamping = new Promise((stamping) => {
+    area.set = function (items, ...rest) {
+      if (Object.keys(items).join() !== 'syncStamps') return real.call(area, items, ...rest);
+      area.set = function (items, ...rest) {
+        if (Object.keys(items).join() !== 'syncStamps') return real.call(area, items, ...rest);
+        area.set = real;
+        return Promise.reject(new Error('the disk is full'));
+      };
+      stamping(true);
+      return new Promise((go) => { self.__goOn = () => go(real.call(area, items, ...rest)); });
+    };
+  });
+});
+await ops.evaluate(() => chrome.storage.local.set({ syncImported: { at: 1, keys: ['url'] } }));
+await worker().evaluate(() => self.__stamping);
+await ops.evaluate(() => chrome.storage.local.set({ syncImported: { at: 2, keys: ['theme'] } }));
+await worker().evaluate(async () => { await self.__allEnded(); self.__goOn(); });
+await quiet();
+const twoImports = await localState(ops);
+record("S31g what a later import has left stays, and so does one whose time could not be stored",
+  twoImports.syncStamps.url > 1000 && twoImports.syncImported?.at === 2,
+  `first one stamped=${twoImports.syncStamps.url > 1000} left=${JSON.stringify(twoImports.syncImported)}`);
+await ops.evaluate(() => chrome.storage.local.set({ theme: 'light' })); // stored, so nothing of it is remembered
+await quiet();
+await setState(ops, { local: { url: TARGET, syncProvider: 'off' } });
+halfDav.close();
+
+// --- Scenario 32: loading a settings file that can't be used
+const NOT_SETTINGS = 'This is not a TabSetGo settings file. Nothing was changed.';
+const NOT_LOADED = 'The settings could not be loaded. Please try again.';
+const settingsFile = (settings) => JSON.stringify({ version: 1, updatedAt: 1, settings, stamps: {} });
+// What the page answers to a file: its error line and whether it said "Options
+// saved!" since the file was given.
+async function loadFile(page, content) {
+  await page.evaluate(() => {
+    const toast = document.querySelector('.saved');
+    window.__toast = false;
+    if (window.__toastWatch) window.__toastWatch.disconnect();
+    window.__toastWatch = new MutationObserver(() => { if (toast.classList.contains('show-saved')) window.__toast = true; });
+    window.__toastWatch.observe(toast, { attributes: true, attributeFilter: ['class'] });
+  });
+  await page.setInputFiles('#import-file', { name: 'settings.json', mimeType: 'application/json', buffer: Buffer.from(content) });
+  const look = () => page.evaluate(() => {
+    const line = document.querySelector('.import-error');
+    return { error: line && line.offsetParent !== null ? line.textContent : '', saved: window.__toast };
+  });
+  await waitFor('the page to answer to the file', async () => { const l = await look(); return l.error !== '' || l.saved; });
+  return look();
+}
+await ops.reload();
+await optionsReady(ops, TARGET);
+const asksWorker = (how) => ops.evaluate((how) => {
+  const { runtime } = chrome;
+  window.__send = window.__send || runtime.sendMessage;
+  runtime.sendMessage = how === 'as it is' ? window.__send : (msg) => {
+    if (msg.type !== 'tabsetgo-sync-import') return window.__send.call(runtime, msg);
+    return how === 'no answer' ? Promise.resolve(undefined)
+      : Promise.reject(new Error('Could not establish connection. Receiving end does not exist.'));
+  };
+}, how);
+const refusedFiles = {
+  'not JSON': await loadFile(ops, 'url = https://no.example/'),
+  'another JSON file': await loadFile(ops, '{"name":"something else"}'),
+};
+await asksWorker('no answer');
+refusedFiles['no answer'] = await loadFile(ops, settingsFile({ url: OTHER }));
+await asksWorker('no worker');
+refusedFiles['no worker'] = await loadFile(ops, settingsFile({ url: OTHER }));
+await asksWorker('as it is');
+await worker().evaluate(() => {
+  const area = chrome.storage.local;
+  const real = area.set;
+  area.set = function (items, ...rest) {
+    if (!items.url) return real.call(area, items, ...rest);
+    area.set = real;
+    return Promise.reject(new Error('the disk is full'));
+  };
+});
+refusedFiles['not stored'] = await loadFile(ops, settingsFile({ url: OTHER }));
+const urlAfterRefused = (await localState(ops)).url;
+record('S32a a settings file that is not loaded is an error in plain words, and nothing says "Options saved!"',
+  Object.entries(refusedFiles).every(([why, r]) => !r.saved && r.error === (/JSON/.test(why) ? NOT_SETTINGS : NOT_LOADED)) &&
+    urlAfterRefused === TARGET, JSON.stringify(refusedFiles));
+await loadFile(ops, '[]');
+const goodFile = await loadFile(ops, settingsFile({ url: OTHER }));
+await optionsReady(ops, OTHER);
+record('S32b a good one after it is loaded and takes the error away',
+  goodFile.saved && goodFile.error === '' && (await localState(ops)).url === OTHER, JSON.stringify(goodFile));
+await setState(ops, { local: { url: TARGET, syncProvider: 'off' } });
 
 // --- Scenario 20: the WebDAV password and the cloud tokens are stored encrypted
 const SECRETS = ['dav-secret-1', 'dav-secret-2', 'access-secret-1', 'refresh-secret-1', 'access-secret-2', 'other-secret-1'];
@@ -2572,6 +2876,28 @@ record('S29f an import in a private window over a value with a time ahead of the
     state.local.url === 'https://private-edit.example/' && inFile().settings.url === 'https://private-edit.example/' &&
     inFile().stamps.url === ahead + 1,
   `took=${JSON.stringify(tookAhead.url)} local.url=${JSON.stringify(state.local.url)} file=${JSON.stringify(inFile().settings.url)} steps=${inFile().stamps.url - ahead}`);
+// What an import there leaves for the normal worker goes once the times are
+// stored, and its going is no edit. One without any synced setting leaves none.
+await byPrivate.evaluate(() => {
+  window.__marks = [];
+  chrome.storage.onChanged.addListener((c, ns) => {
+    if (ns !== 'local') return;
+    if (c.syncImported) window.__marks.push(c.syncImported.newValue ? `import of ${c.syncImported.newValue.keys.join() || 'nothing'}` : 'gone');
+    if (c.syncStamps) window.__marks.push('stamped');
+  });
+});
+const withoutAny = await askPrivate({ type: 'tabsetgo-sync-import', doc: { version: 1, updatedAt: 1, settings: { other: 1 }, stamps: {} } });
+await askPrivate({ type: 'tabsetgo-sync-import', doc: { version: 1, updatedAt: 1, settings: { theme: 'dark' }, stamps: {} } });
+await waitFor('that import to reach the file', async () => inFile().settings.theme === 'dark');
+await inExtension(copyId, () => chrome.runtime.sendMessage({ type: 'tabsetgo-sync-status' }));
+const marks = await byPrivate.evaluate(() => window.__marks.join('; '));
+state = await stored(copyId);
+record('S25f what an import in a private window leaves for the normal worker is removed once it is stamped',
+  withoutAny?.ok === true && marks === 'import of theme; stamped; gone' && !('syncImported' in state.local), `${marks}`);
+const privateLoad = await loadFile(byPrivate, 'not JSON');
+record('S25g a file that is not loaded shows its error in a private window, too',
+  privateLoad.error === NOT_SETTINGS && !privateLoad.saved, JSON.stringify(privateLoad));
+
 // S25d below starts from this address.
 await inExtension(copyId, () => chrome.storage.local.set({ url: 'https://private-edit.example/' }));
 

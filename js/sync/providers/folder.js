@@ -107,7 +107,9 @@
                 }).then(function (file) {
                     return file.text();
                 }).then(function (text) {
-                    return JSON.parse(text);
+                    // push() makes the file before it writes it; cut off in
+                    // between, it leaves an empty one, which is no file yet
+                    return text === '' ? null : JSON.parse(text);
                 }).catch(function (e) {
                     if (e && e.name === 'NotFoundError') {
                         return null;

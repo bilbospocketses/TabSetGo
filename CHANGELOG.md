@@ -113,8 +113,9 @@ Historical release notes prior to this file live in [changes.txt](changes.txt).
   overwritten by a sync that is under way.
 - The background mirror ran on its old flag alone, which 4.1.0 could leave on
   with another provider, or none, in use. It runs for Browser sync only now, and
-  no longer copies the sync document into `storage.local`, where nothing read
-  it.
+  copies only the synced settings. Before, it also copied the sync document,
+  which nothing read, and whatever else a 4.0 machine keeps in `storage.sync`,
+  its sync switch included.
 - With a private window open, two workers served one storage: each took what the
   other had pulled for an edit made here, gave it the current time and sent it
   back, so it could win over a newer change of another machine. Only the worker
@@ -143,8 +144,22 @@ Historical release notes prior to this file live in [changes.txt](changes.txt).
   to a sync provider then replaced the URL there, and so on every other
   machine, with the empty one. An install stores none now, and at the first
   exchange with a provider a filled URL wins over an empty one, whichever side
-  has it and whichever is newer. That covers machines installed before, too.
-  Afterwards, a URL cleared on purpose is synced as before.
+  has it and whichever is newer. That covers machines installed before, too. An
+  exchange whose upload is refused does not count as the first one. Afterwards,
+  a URL cleared on purpose is synced as before.
+- WebDAV: the browser could answer a read of the settings file from its own
+  cache, for a tenth of the file's age, if the server sends `Last-Modified` and
+  no caching rule. A change from another machine then arrived late, and an old
+  URL could be uploaded over it. Every read asks the server now.
+- An upload that failed was shown as "Last synced", because the next read that
+  worked removed the error. The error stays now until an upload has worked or
+  none is needed, and the open options page shows how the upload went.
+- Synced folder: an upload cut off before it had written anything left an empty
+  file, and sync with that folder then stopped with an error. An empty file
+  counts as none now.
+- Loading a settings file said "Options saved!" when the file was not one of
+  TabSetGo's, and nothing at all when it was not JSON. The options page now says
+  that it was not loaded.
 - The Apps page kept its settings in `storage.sync` even with sync off. They
   are in `storage.local` now. The old values are taken over once; the copies
   in `storage.sync` stay for machines that have not updated.

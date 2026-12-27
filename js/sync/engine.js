@@ -205,8 +205,9 @@
     }
 
     // Set when a provider is turned on, cleared by the first exchange with it
-    // that works. Until then nothing is pushed, because that exchange decides
-    // which side's address counts.
+    // that works to its end: a merge, or an upload where there was no file.
+    // Until then nothing is pushed over what is there, because that exchange
+    // decides which side's address counts.
     function isFirstExchange() {
         return chrome.storage.local.get(['syncFirstExchange']).then(function (items) {
             return items.syncFirstExchange === true;
@@ -218,7 +219,11 @@
             signal.throwIfAborted();
             return provider.push(doc, signal);
         }).then(function () {
-            return store(signal, { 'syncLastPush': Date.now(), 'syncLastError': null });
+            return store(signal, {
+                'syncLastPush': Date.now(),
+                'syncLastError': null,
+                'syncFirstExchange': false
+            });
         });
     }
 
@@ -276,12 +281,14 @@
 
     function pull(provider, signal, arrived) {
         return provider.pull(signal).then(function (remote) {
-            var done = store(signal, { 'syncLastPull': Date.now(), 'syncLastError': null });
+            // Read, but not yet through: a server can answer this and refuse
+            // the upload. An older error goes when no upload is needed, or
+            // once push() has worked.
+            var done = store(signal, { 'syncLastPull': Date.now() });
             if (!remote) {
-                // nothing remote yet: seed it with our state
+                // Nothing remote yet: seed it with our state. If that fails,
+                // the next exchange is still the first one.
                 return done.then(function () {
-                    return store(signal, { 'syncFirstExchange': false });
-                }).then(function () {
                     return push(provider, signal);
                 });
             }
@@ -297,7 +304,7 @@
                         return chrome.storage.local.set(Object.assign({}, m.applyLocal, {
                             'syncStamps': m.stamps,
                             'syncFirstExchange': false
-                        })).then(function () { return m.pushNeeded; });
+                        }, m.pushNeeded ? {} : { 'syncLastError': null })).then(function () { return m.pushNeeded; });
                     });
                 });
             }).then(function (pushNeeded) {
@@ -328,19 +335,24 @@
     // the one they replace.
     function importDoc(doc) {
         if (!doc || doc.version !== 1 || !doc.settings) {
-            return Promise.reject(new Error('not a TabSetGo settings file'));
+            var e = new Error('not a TabSetGo settings file');
+            e.kind = 'not settings';
+            return Promise.reject(e);
         }
         if (isPrivate()) {
             // Leave the stamps and the push to the normal worker. A value that
             // is the same as before makes no change it could hear, so it is
-            // told which keys were imported.
-            var given = { 'syncImported': { 'at': Date.now(), 'keys': [] } };
+            // told which keys were imported, and removes that when it is done.
+            var given = {};
             KEYS.forEach(function (k) {
                 if (doc.settings[k] !== undefined) {
                     given[k] = doc.settings[k];
-                    given.syncImported.keys.push(k);
                 }
             });
+            var keys = Object.keys(given);
+            if (keys.length) {
+                given.syncImported = { 'at': Date.now(), 'keys': keys };
+            }
             return chrome.storage.local.set(given);
         }
         return oneAtATime(function () {
@@ -499,6 +511,19 @@
         });
     }
 
+    // What an import in a private window has told this worker is of no more use
+    // once the times are stored. A later import's stays until its own are. The
+    // removal is heard, too, but names no key, so nothing follows from it.
+    function forgetImport(told) {
+        return chrome.storage.local.get(['syncImported']).then(function (items) {
+            if (JSON.stringify(items.syncImported) === JSON.stringify(told)) {
+                return chrome.storage.local.remove('syncImported');
+            }
+        }).catch(function () {
+            // left there, it does nothing; the next import replaces it
+        });
+    }
+
     chrome.storage.onChanged.addListener(function (changes, ns) {
         if (ns !== 'local' || isPrivate()) {
             return;
@@ -530,6 +555,9 @@
                     delete edited[k];
                 }
             });
+            if (imported.keys.length) {
+                return forgetImport(imported);
+            }
         }, function () {
             // The time could not be stored. Then `edited` is all that knows of
             // the edit, so the entry stays: the next push sends it and the next
@@ -569,7 +597,7 @@
         }
         if (msg.type === 'tabsetgo-sync-import') {
             importDoc(msg.doc).then(function () { sendResponse({ 'ok': true }); },
-                function (e) { sendResponse({ 'ok': false, 'error': String(e) }); });
+                function (e) { sendResponse({ 'ok': false, 'error': String(e), 'kind': e && e.kind }); });
             return true;
         }
         if (msg.type === 'tabsetgo-sync-connect') {

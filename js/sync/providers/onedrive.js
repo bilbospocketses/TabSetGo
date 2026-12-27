@@ -108,6 +108,7 @@
             return accessToken(signal).then(function (token) {
                 return fetch(FILE_URL, {
                     'headers': { 'Authorization': 'Bearer ' + token },
+                    'cache': 'no-store',
                     'signal': signal
                 }).then(function (res) {
                     if (res.status === 404) {

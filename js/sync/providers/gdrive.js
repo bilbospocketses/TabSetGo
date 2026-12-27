@@ -61,7 +61,7 @@
         var url = API + '/files?spaces=appDataFolder&q=' +
             encodeURIComponent("name='settings.json'") + '&fields=' +
             encodeURIComponent('files(id)');
-        return fetch(url, { 'headers': { 'Authorization': 'Bearer ' + token }, 'signal': signal })
+        return fetch(url, { 'headers': { 'Authorization': 'Bearer ' + token }, 'cache': 'no-store', 'signal': signal })
             .then(function (res) {
                 if (!res.ok) {
                     throw new Error('Drive list failed: ' + res.status);
@@ -108,6 +108,7 @@
                     }
                     return fetch(API + '/files/' + id + '?alt=media', {
                         'headers': { 'Authorization': 'Bearer ' + token },
+                        'cache': 'no-store',
                         'signal': signal
                     }).then(function (res) {
                         if (!res.ok) {

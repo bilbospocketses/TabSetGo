@@ -165,15 +165,15 @@ chrome.storage.onChanged.addListener(function (changes, namespace) {
         // A machine with 4.1 or later sends a document with the change times of
         // its settings. Then the engine decides which are newer; copied as they
         // are, an older address would replace a newer one. A 4.0 machine sends
-        // only the plain keys, which are copied as ever.
+        // only the plain keys, which are copied as ever. Whatever else lies in
+        // storage.sync (that machine's sync switch, its Apps page's settings)
+        // is not for this one.
         var doc = changes.syncDoc && changes.syncDoc.newValue;
         var hasTimes = !!doc && doc.version === 1;
 
-        // The document itself is the engine's to read, from storage.sync.
         var saveObj = {};
         for (var key in changes) {
-            if (changes.hasOwnProperty(key) && key !== "syncDoc" &&
-                !(hasTimes && self.TabSetGoSync.doc.SETTINGS_KEYS.indexOf(key) !== -1)) {
+            if (!hasTimes && self.TabSetGoSync.doc.SETTINGS_KEYS.indexOf(key) !== -1) {
                 var change = changes[key];
                 log('background.js: "%s|%s" changed. "%s" -> "%s"',
                     namespace,

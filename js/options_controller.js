@@ -40,23 +40,46 @@
             // providers have something stored here to remove.
             $scope.storedConnections = [];
 
+            // How the last sync went is asked for from two places. An answer
+            // that was asked for before the one on the page is out of date.
+            var asked = 0;
+            var shown = 0;
+            function lastSyncLine() {
+                var mine = ++asked;
+                return function (lastError, lastPull) {
+                    if (mine < shown) {
+                        return;
+                    }
+                    shown = mine;
+                    $scope.syncStatusText = lastError ? 'Last sync problem: ' + lastError
+                        : lastPull ? 'Last synced ' + new Date(lastPull).toLocaleTimeString()
+                        : '';
+                };
+            }
+
             function refreshSyncStatus() {
+                var show = lastSyncLine();
                 return sendSync({ 'type': 'tabsetgo-sync-status' }).then(function (s) {
                     $scope.storedConnections = (s && s.stored) || [];
                     $scope.syncConnectionText = (s && s.detail)
                         ? (s.connected ? '' : 'Not connected. ') + s.detail
                         : '';
-                    if (!s || s.error) {
-                        $scope.syncStatusText = '';
-                    } else if (s.lastError) {
-                        $scope.syncStatusText = 'Last sync problem: ' + s.lastError;
-                    } else if (s.lastPull) {
-                        $scope.syncStatusText = 'Last synced ' + new Date(s.lastPull).toLocaleTimeString();
-                    } else {
-                        $scope.syncStatusText = '';
-                    }
+                    show(s && s.lastError, s && s.lastPull);
                 });
             }
+
+            // An upload ends about two seconds after the sync that asked for
+            // it, and only then is it known how that went. Only this line is
+            // drawn again: the form may hold what the person is typing.
+            chrome.storage.onChanged.addListener(function (changes, area) {
+                if (area !== 'local' || !(changes.syncLastPush || changes.syncLastPull || changes.syncLastError)) {
+                    return;
+                }
+                var show = lastSyncLine();
+                $q.when(chrome.storage.local.get(['syncLastError', 'syncLastPull'])).then(function (items) {
+                    show(items.syncLastError, items.syncLastPull);
+                });
+            });
 
             function refreshProviderAvailability() {
                 return sendSync({ 'type': 'tabsetgo-sync-list' }).then(function (res) {
@@ -259,21 +282,31 @@
                     if (!file) {
                         return;
                     }
+                    $scope.$apply(function () { $scope.importError = ''; });
                     file.text().then(function (text) {
-                        return chrome.runtime.sendMessage({
-                            'type': 'tabsetgo-sync-import',
-                            'doc': JSON.parse(text)
-                        });
-                    }).then(function () {
+                        var doc;
+                        try {
+                            doc = JSON.parse(text);
+                        } catch (e) {
+                            return { 'ok': false, 'kind': 'not settings' };
+                        }
+                        return chrome.runtime.sendMessage({ 'type': 'tabsetgo-sync-import', 'doc': doc });
+                    }).catch(function (e) {
+                        $log.error('import failed', e);
+                        return null;
+                    }).then(function (res) {
                         importInput.value = '';
                         $scope.$apply(function () {
+                            if (!res || !res.ok) {
+                                $scope.importError = res && res.kind === 'not settings'
+                                    ? 'This is not a TabSetGo settings file. Nothing was changed.'
+                                    : 'The settings could not be loaded. Please try again.';
+                                return;
+                            }
                             loadValues();
                             $scope.show_saved = true;
                             $timeout(function () { $scope.show_saved = false; }, 3500);
                         });
-                    }).catch(function (e) {
-                        importInput.value = '';
-                        $log.error('import failed', e);
                     });
                 });
             }

@@ -5,6 +5,10 @@ v4.1.1
  * Fix: a URL you left empty on purpose stays empty.
  * Fix: when you connect a sync provider and only one side has a URL, that URL
    is kept. An empty one could replace it, on all your machines.
+ * Fix: with some WebDAV servers, a change from another machine could arrive
+   days late.
+ * Fix: the options page says when an upload failed, and when a file you load
+   is not a TabSetGo settings file. It said "Last synced" and "Options saved!".
  * Fix: the Apps page's settings now stay on this machine. They were kept in
    your browser account's storage, also with sync off. Yours are taken over.
  * New: Disconnect, for every sync provider with something stored in this

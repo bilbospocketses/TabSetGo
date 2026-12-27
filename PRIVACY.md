@@ -15,7 +15,11 @@ and the sign-in tokens are encrypted; everything else is not:
 - **Your settings:** your new tab address, the address bar setting, the theme,
   and the built-in Apps page's display settings.
 - **Sync bookkeeping:** which provider you picked, when each synced setting
-  last changed, and the time and any error of the last sync.
+  last changed, the time and any error of the last sync, and two marks: whether
+  the first sync with that provider is still to come, and whether the Apps
+  page's settings from an earlier version were looked for. If you load a
+  settings file in a private window, also when that was and which settings it
+  held, until the normal windows have recorded it.
 - **Install details:** when the extension was last installed or updated, and
   whether to show the welcome page.
 - **WebDAV, if you connect it:** the server address, your user name, and your
@@ -77,10 +81,11 @@ After you disconnect a provider, nothing more is sent to it. What is already
 there stays there; delete it at the provider if you want it gone. Turning
 Browser sync off also leaves its copy in your browser account's storage.
 
-If Browser sync was ever on in your browser account, a fresh install takes
-those settings over and turns Browser sync on here too. The options page shows
-it, and you can turn it off there. While sync is off, TabSetGo uses the Browser
-sync copy only when this machine has lost its new tab address.
+If Browser sync was ever on in your browser account, its copy may already be in
+this browser when you install TabSetGo. Then the install takes those settings
+over and turns Browser sync on here too. The options page shows it, and you can
+turn it off there. While sync is off, TabSetGo uses the Browser sync copy only
+when this machine has no new tab address stored.
 
 Up to version 4.1.0, the Apps page's display settings were kept in
 `chrome.storage.sync`, also with sync off. Version 4.1.1 copies them to this
@@ -109,4 +114,4 @@ sync sends. It contains no sign-in, server details, or password.
 Questions or concerns: open an issue at
 https://github.com/bilbospocketses/TabSetGo/issues
 
-_Last updated: 2026-12-26 (v4.1.1: what sync stores and sends, encrypted sign-ins, Disconnect)_
+_Last updated: 2026-12-27 (v4.1.1: what sync stores and sends, encrypted sign-ins, Disconnect)_

@@ -122,6 +122,7 @@
                         <button title="Download settings" ng-click="exportSettings()">Download settings</button>
                         <button title="Load settings" ng-click="importSettingsClick()">Load settings</button>
                         <input type="file" id="import-file" accept="application/json,.json" style="display:none">
+                        <p class="hint import-error" role="alert" ng-show="importError" ng-bind="importError"></p>
                     </div>
                     <div class="setting-card">
                         <h3>Appearance</h3>

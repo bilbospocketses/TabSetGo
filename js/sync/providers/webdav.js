@@ -28,6 +28,18 @@
         return cfg.baseUrl.replace(/\/+$/, '') + '/' + FILE;
     }
 
+    // Never from the browser's cache: where a server sends Last-Modified and no
+    // caching rule, the browser would go on answering with the copy it has for
+    // a tenth of the file's age.
+    function get(cfg, signal) {
+        return fetch(fileUrl(cfg), {
+            'method': 'GET',
+            'headers': authHeaders(cfg),
+            'cache': 'no-store',
+            'signal': signal
+        });
+    }
+
     NS.providers.register({
         'id': 'webdav',
         'label': 'WebDAV',
@@ -51,7 +63,7 @@
                 'appPassword': opts.appPassword || ''
             };
             // Probe: 404 is fine (no file yet); auth errors are not.
-            return fetch(fileUrl(cfg), { 'method': 'GET', 'headers': authHeaders(cfg), 'signal': signal })
+            return get(cfg, signal)
                 .then(function (res) {
                     if (res.status === 401 || res.status === 403) {
                         throw new Error('authentication failed (' + res.status + ')');
@@ -78,7 +90,7 @@
                 if (!cfg) {
                     return null;
                 }
-                return fetch(fileUrl(cfg), { 'method': 'GET', 'headers': authHeaders(cfg), 'signal': signal })
+                return get(cfg, signal)
                     .then(function (res) {
                         if (res.status === 404) {
                             return null;
