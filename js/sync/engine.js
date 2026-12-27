@@ -10,14 +10,27 @@
     var applying = {};      // keys the engine itself is writing right now
     var pushTimer = null;
     var requests = {};      // provider id -> AbortController for what it has under way
+    var leaving = {};       // the same, already aborted, while its disconnect runs
+    var choices = 0;        // counts the choices of a provider
 
     // Everything a provider sends carries its signal. While a disconnect runs,
     // the signal stays aborted, so nothing can start in between either.
     function signalFor(id) {
+        if (leaving[id]) {
+            return leaving[id].signal;
+        }
         if (!requests[id]) {
             requests[id] = new AbortController();
         }
         return requests[id].signal;
+    }
+
+    // End what a provider has under way. What starts later gets a new signal.
+    function cutOff(id) {
+        if (requests[id]) {
+            requests[id].abort(new Error('Sync was changed in the meantime.'));
+            delete requests[id];
+        }
     }
 
     // Whatever reads the provider and then writes it runs here, one at a time.
@@ -100,7 +113,13 @@
     // and records an error. What fails because the person disconnected in the
     // middle of it is no error.
     function withActiveProvider(work) {
+        var choice = choices;
         return activeProvider().then(function (provider) {
+            if (choice !== choices) {
+                // Another provider, or Off, was chosen while this one was
+                // looked up. It has no signal yet that could have been cut.
+                return withActiveProvider(work);
+            }
             if (!provider) {
                 return;
             }
@@ -111,11 +130,27 @@
             }).catch(function (e) {
                 return chrome.storage.local.get(['syncProvider']).then(function (items) {
                     if (!signal.aborted && items.syncProvider === provider.id) {
-                        return recordError(e);
+                        return store(signal, { 'syncLastError': String((e && e.message) || e) });
+                    }
+                }).catch(function (late) {
+                    if (!signal.aborted) {
+                        throw late;
                     }
                 });
             });
         }).catch(recordError);
+    }
+
+    // Everything a run stores about its provider goes through here. A choice
+    // cuts the signals first and then waits for its turn in the same queue, so
+    // a run either writes before the choice is stored, or not at all. `applied`
+    // names the synced settings among the items.
+    function store(signal, items, applied) {
+        return oneAtATime(function () {
+            signal.throwIfAborted();
+            markApplying(applied || []);
+            return chrome.storage.local.set(items);
+        });
     }
 
     // Set when a provider is turned on, cleared by the first exchange with it
@@ -132,8 +167,7 @@
             signal.throwIfAborted();
             return provider.push(doc, signal);
         }).then(function () {
-            signal.throwIfAborted();
-            return chrome.storage.local.set({ 'syncLastPush': Date.now(), 'syncLastError': null });
+            return store(signal, { 'syncLastPush': Date.now(), 'syncLastError': null });
         });
     }
 
@@ -166,12 +200,11 @@
 
     function pull(provider, signal) {
         return provider.pull(signal).then(function (remote) {
-            signal.throwIfAborted();
-            var done = chrome.storage.local.set({ 'syncLastPull': Date.now(), 'syncLastError': null });
+            var done = store(signal, { 'syncLastPull': Date.now(), 'syncLastError': null });
             if (!remote) {
                 // nothing remote yet: seed it with our state
                 return done.then(function () {
-                    return chrome.storage.local.set({ 'syncFirstExchange': false });
+                    return store(signal, { 'syncFirstExchange': false });
                 }).then(function () {
                     return push(provider, signal);
                 });
@@ -184,10 +217,7 @@
                 var applyKeys = Object.keys(m.applyLocal);
                 var toSet = { 'syncStamps': m.stamps, 'syncFirstExchange': false };
                 applyKeys.forEach(function (k) { toSet[k] = m.applyLocal[k]; });
-                if (applyKeys.length) {
-                    markApplying(applyKeys);
-                }
-                return chrome.storage.local.set(toSet).then(function () {
+                return store(signal, toSet, applyKeys).then(function () {
                     if (m.pushNeeded) {
                         schedulePush();
                     }
@@ -228,6 +258,11 @@
         if (!valid) {
             return Promise.reject(new Error('unknown provider: ' + id));
         }
+        // Before the choice is stored, and in one go with taking its place in
+        // the queue: end every run, a Connect to another provider included. The
+        // same provider's older runs end too; they may belong to another server.
+        choices++;
+        Object.keys(requests).forEach(cutOff);
         return oneAtATime(function () {
             return chrome.storage.local.set({
                 'syncProvider': id,
@@ -262,12 +297,14 @@
     }
 
     // Connect stores the sign-in, then turns the provider on, unless the person
-    // disconnected it in the meantime.
+    // disconnected it or chose something else in the meantime.
     function connect(id, opts) {
         var provider = NS.providers.get(id);
         if (!provider) {
             return Promise.reject(new Error('unknown provider: ' + id));
         }
+        // A Connect clicked again replaces one still under way.
+        cutOff(id);
         var signal = signalFor(id);
         return provider.connect(opts, signal).then(function () {
             signal.throwIfAborted();
@@ -284,27 +321,31 @@
         if (!provider) {
             return Promise.reject(new Error('unknown provider: ' + id));
         }
-        signalFor(id);
-        requests[id].abort();
-        return ensureMigrated().then(function () {
-            return oneAtATime(function () {
-                return chrome.storage.local.get(['syncProvider']).then(function (items) {
-                    if (items.syncProvider === id) {
-                        return chrome.storage.local.set({
-                            'syncProvider': 'off',
-                            'syncOptions': false,
-                            'syncFirstExchange': false,
-                            'syncLastPush': null,
-                            'syncLastPull': null,
-                            'syncLastError': null
-                        });
-                    }
-                });
+        choices++;
+        cutOff(id);
+        var gate = leaving[id] = new AbortController();
+        gate.abort(new Error('Sync was changed in the meantime.'));
+        return oneAtATime(function () {
+            return migrate().then(function () {
+                return chrome.storage.local.get(['syncProvider']);
+            }).then(function (items) {
+                if (items.syncProvider === id) {
+                    return chrome.storage.local.set({
+                        'syncProvider': 'off',
+                        'syncOptions': false,
+                        'syncFirstExchange': false,
+                        'syncLastPush': null,
+                        'syncLastPull': null,
+                        'syncLastError': null
+                    });
+                }
             });
         }).then(function () {
             return provider.disconnect();
         }).finally(function () {
-            delete requests[id];
+            if (leaving[id] === gate) {
+                delete leaving[id];
+            }
         });
     }
 

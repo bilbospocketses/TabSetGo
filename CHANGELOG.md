@@ -99,6 +99,9 @@ Historical release notes prior to this file live in [changes.txt](changes.txt).
   sync had ever been on, because the flag there is never cleared. That
   replaced the redirect URL with an old one and turned the background mirror
   on again. Only a fresh install restores from `storage.sync` now.
+- Choosing Off or another provider ends what is still under way with the old
+  one, a Connect included. Before, a slow answer could still change the
+  settings, or start an upload, after sync was turned off.
 - A fresh install that took over Browser sync from the browser account showed
   "Off" while the background mirror ran, so another machine's URL still arrived
   and changes made here went nowhere. It now shows Browser sync, works both

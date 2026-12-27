@@ -1152,6 +1152,172 @@ record('S19i first connect to Browser sync: the filled address wins there too',
 await setState(ops, { local: { url: TARGET, syncProvider: 'off' } });
 blankDav.close();
 
+// --- Scenario 21: choosing Off or another provider ends what is under way with
+// the old one. The server below holds each answer until a row gives it.
+const lateRequests = []; // { method, path, answer(status, body), body } in order of arrival
+let lateHolds = false; // GETs only; a PUT is always answered
+let lateFile = null;
+const lateDav = createServer((req, res) => {
+  const chunks = [];
+  req.on('data', (c) => chunks.push(c));
+  req.on('end', () => {
+    const answer = (status, body = '') => { res.statusCode = status; res.end(body); };
+    lateRequests.push({ method: req.method, path: req.url, body: Buffer.concat(chunks).toString('utf8'), answer });
+    if (lateHolds && req.method === 'GET') return;
+    if (req.method === 'PUT') { lateFile = Buffer.concat(chunks).toString('utf8'); answer(201); }
+    else answer(lateFile === null ? 404 : 200, lateFile || '');
+  });
+});
+await new Promise((r) => lateDav.listen(0, '127.0.0.1', r));
+const lateOpts = (path) => ({ baseUrl: `http://127.0.0.1:${lateDav.address().port}/${path}`, username: 'u', appPassword: 'p' });
+const LATE = JSON.stringify(remoteDoc('https://late.example/', 9999999999999));
+// A message to the worker whose reply is awaited later, by name.
+const send = (name, msg) => ops.evaluate(([name, msg]) => {
+  window[name] = chrome.runtime.sendMessage(msg);
+  return true;
+}, [name, msg]);
+const replyTo = (name) => waitFor(`the worker's reply (${name})`, () => ops.evaluate((name) => window[name], name));
+// WebDAV on and settled, then one more sync whose GET the server holds.
+async function hangingSync() {
+  lateHolds = false;
+  lateFile = null;
+  await setState(ops, { local: { url: FILLED, syncProvider: 'off' } });
+  await drainEngine({ empty: false });
+  await ops.evaluate((opts) => chrome.runtime.sendMessage({ type: 'tabsetgo-sync-connect', id: 'webdav', opts }), lateOpts('a'));
+  lateRequests.length = 0;
+  lateHolds = true;
+  await send('__late', { type: 'tabsetgo-sync-now' });
+  await waitFor('the GET that the server holds', async () => lateRequests.length === 1);
+  return lateRequests[0];
+}
+
+let hanging = await hangingSync();
+await turnOn('off');
+lateHolds = false;
+hanging.answer(404);
+await replyTo('__late'); // the old run is over, and with it any seed it sent
+store = await readStorage(ops);
+record('S21a Off while a request hangs: its late "no file yet" uploads nothing',
+  lateRequests.map((r) => r.method).join() === 'GET' && store.local.syncProvider === 'off' && !store.local.syncLastError,
+  `requests=${lateRequests.map((r) => r.method).join()} provider=${store.local.syncProvider} error=${store.local.syncLastError}`);
+
+hanging = await hangingSync();
+await ops.evaluate((sync) => chrome.storage.sync.set(sync), { url: OTHER, syncDoc: remoteDoc(OTHER, 9999999999000) });
+await turnOn('browser');
+const chosenUrl = (await localState(ops)).url;
+hanging.answer(200, LATE);
+await replyTo('__late');
+store = await readStorage(ops);
+record('S21b a switch while a request hangs: the old provider\'s late address is not applied',
+  chosenUrl === OTHER && store.local.url === OTHER && store.local.syncProvider === 'browser',
+  `after the switch=${JSON.stringify(chosenUrl)} after the late answer=${JSON.stringify(store.local.url)}`);
+
+// Dropbox has no client ID here, so its first exchange is still to come.
+hanging = await hangingSync();
+await turnOn('dropbox');
+hanging.answer(404);
+await replyTo('__late');
+store = await readStorage(ops);
+record("S21c the old provider's late answer leaves the new one's first exchange to it",
+  store.local.syncProvider === 'dropbox' && store.local.syncFirstExchange === true && lateRequests.length === 1,
+  `provider=${store.local.syncProvider} first exchange still open=${store.local.syncFirstExchange} requests=${lateRequests.length}`);
+
+lateHolds = false;
+await setState(ops, { local: { url: FILLED, syncProvider: 'off' } });
+await drainEngine({ empty: false });
+lateRequests.length = 0;
+lateHolds = true;
+await send('__connect', { type: 'tabsetgo-sync-connect', id: 'webdav', opts: lateOpts('a') });
+await waitFor('the GET of the Connect', async () => lateRequests.length === 1);
+await turnOn('off');
+lateHolds = false;
+lateRequests[0].answer(404);
+const connectReply = await replyTo('__connect');
+store = await readStorage(ops);
+record('S21d Off in the middle of a Connect stays Off',
+  connectReply?.ok === false && store.local.syncProvider === 'off' && !store.local.webdavConfig && lateRequests.length === 1,
+  `reply=${JSON.stringify(connectReply)} provider=${store.local.syncProvider} stored=${!!store.local.webdavConfig} requests=${lateRequests.length}`);
+
+// A sync that has read "WebDAV" but has sent nothing yet when Off is chosen.
+await hangingSync();
+lateRequests[0].answer(404);
+lateHolds = false;
+await replyTo('__late');
+lateRequests.length = 0;
+await worker().evaluate(() => {
+  const dav = self.TabSetGoSync.providers.get('webdav');
+  const real = dav.isAvailable;
+  self.__asked = new Promise((asked) => {
+    dav.isAvailable = () => {
+      dav.isAvailable = real;
+      asked(true);
+      return new Promise((go) => { self.__go = go; }).then(() => real());
+    };
+  });
+});
+await send('__late', { type: 'tabsetgo-sync-now' });
+await worker().evaluate(() => self.__asked);
+await turnOn('off');
+await worker().evaluate(() => self.__go());
+await replyTo('__late');
+store = await readStorage(ops);
+record('S21e a sync that was about to start when Off was chosen sends nothing',
+  lateRequests.length === 0 && store.local.syncProvider === 'off', `requests=${lateRequests.length} provider=${store.local.syncProvider}`);
+
+// Off and on again while the first request still hangs. The new run is the
+// first exchange, so the filled address there wins over the empty one here;
+// the old run's answer must neither end it nor take its place.
+hanging = await hangingSync();
+await turnOn('off');
+await ops.evaluate(() => chrome.storage.local.set({ url: '' }));
+await send('__again', { type: 'tabsetgo-sync-set-provider', id: 'webdav' });
+await waitFor('the GET of the new run', async () => lateRequests.filter((r) => r.method === 'GET').length === 2);
+const renewedGet = lateRequests.filter((r) => r.method === 'GET')[1];
+hanging.answer(404);
+await replyTo('__late');
+const openStill = (await localState(ops)).syncFirstExchange;
+lateHolds = false;
+renewedGet.answer(200, JSON.stringify(remoteDoc(FILLED, 1000)));
+await replyTo('__again');
+store = await readStorage(ops);
+record('S21f Off and on again: the new run works, and the old one ends without touching it',
+  openStill === true && store.local.url === FILLED && store.local.syncFirstExchange === false && !store.local.syncLastError &&
+    !lateRequests.some((r) => r.method === 'PUT' && JSON.parse(r.body).settings.url === ''),
+  `first exchange open after the old answer=${openStill} url=${JSON.stringify(store.local.url)} error=${store.local.syncLastError}`);
+
+// Connected to another server while the old one still owes an answer.
+hanging = await hangingSync();
+lateHolds = false;
+const moved = await ops.evaluate((opts) =>
+  chrome.runtime.sendMessage({ type: 'tabsetgo-sync-connect', id: 'webdav', opts }), lateOpts('b'));
+hanging.answer(200, LATE);
+await replyTo('__late');
+store = await readStorage(ops);
+record("S21g a Connect to another server: the old server's late address is not applied",
+  moved?.ok === true && store.local.url === FILLED && store.local.webdavConfig?.baseUrl === lateOpts('b').baseUrl,
+  `reply=${JSON.stringify(moved)} url=${JSON.stringify(store.local.url)}`);
+
+// Connect clicked again, with another address, while the first still waits.
+await setState(ops, { local: { url: FILLED, syncProvider: 'off' } });
+await drainEngine({ empty: false });
+lateFile = null;
+lateRequests.length = 0;
+lateHolds = true;
+await send('__connect', { type: 'tabsetgo-sync-connect', id: 'webdav', opts: lateOpts('a') });
+await waitFor('the GET of the first Connect', async () => lateRequests.length === 1);
+lateHolds = false;
+const second21 = await ops.evaluate((opts) =>
+  chrome.runtime.sendMessage({ type: 'tabsetgo-sync-connect', id: 'webdav', opts }), lateOpts('b'));
+lateRequests[0].answer(404);
+const first21 = await replyTo('__connect');
+store = await readStorage(ops);
+record('S21h of two Connects the later one counts',
+  second21?.ok === true && first21?.ok === false && store.local.webdavConfig?.baseUrl === lateOpts('b').baseUrl &&
+    store.local.syncProvider === 'webdav',
+  `first=${JSON.stringify(first21)} second=${JSON.stringify(second21)} stored=${store.local.webdavConfig?.baseUrl.split('/').pop()}`);
+await setState(ops, { local: { url: TARGET, syncProvider: 'off' } });
+lateDav.close();
+
 // --- Scenario 20: the WebDAV password and the cloud tokens are stored encrypted
 const SECRETS = ['dav-secret-1', 'dav-secret-2', 'access-secret-1', 'refresh-secret-1', 'access-secret-2', 'other-secret-1'];
 const vaultSeen = []; // { method, auth, body } in order of arrival
