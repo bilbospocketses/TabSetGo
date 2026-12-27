@@ -12,7 +12,7 @@
     var NS = self.TabSetGoSync = self.TabSetGoSync || {};
     var KEYS = NS.doc.SETTINGS_KEYS;
 
-    var applying = {};      // key -> the values the engine itself has just written, as JSON
+    var applying = {};      // key -> the engine's own writes not heard yet, see markApplying()
     var edited = {};        // key -> an edit whose time may not be stored yet, see timeOf()
     var pushTimer = null;
     var requests = {};      // provider id -> AbortController for what it has under way
@@ -241,23 +241,37 @@
     }
 
     // The engine tells its own writes from edits by their value, not by the
-    // moment: an edit made right after one is an edit. A value stays on the
-    // list for a while because its change is reported only after the write.
+    // moment: an edit made right after one is an edit. Each write answers for
+    // one change and comes off the list when that is heard, so going back to a
+    // value the engine has just written is an edit too. A write that changes
+    // nothing is never heard; its timer takes it off, and only it.
     function markApplying(items) {
-        var own = KEYS.filter(function (k) { return items[k] !== undefined; }).map(function (k) {
-            var value = JSON.stringify(items[k]);
-            (applying[k] = applying[k] || []).push(value);
-            return { 'key': k, 'value': value };
+        KEYS.forEach(function (k) {
+            if (items[k] === undefined) {
+                return;
+            }
+            var write = { 'value': JSON.stringify(items[k]) };
+            (applying[k] = applying[k] || []).push(write);
+            setTimeout(function () { takeOff(k, write); }, 1000);
         });
-        setTimeout(function () {
-            own.forEach(function (o) {
-                applying[o.key].splice(applying[o.key].indexOf(o.value), 1);
-            });
-        }, 1000);
     }
 
-    function isOwnWrite(k, change) {
-        return (applying[k] || []).indexOf(JSON.stringify(change.newValue)) !== -1;
+    function takeOff(k, write) {
+        var at = applying[k].indexOf(write);
+        if (at !== -1) {
+            applying[k].splice(at, 1);
+        }
+    }
+
+    // Whether this change is one of the engine's own writes. Asking takes the
+    // write off the list, so ask once for each key and change.
+    function takeOwnWrite(k, change) {
+        var value = JSON.stringify(change.newValue);
+        var write = (applying[k] || []).find(function (w) { return w.value === value; });
+        if (write) {
+            takeOff(k, write);
+        }
+        return !!write;
     }
 
     function pull(provider, signal, arrived) {
@@ -491,7 +505,8 @@
         }
         var imported = (changes.syncImported && changes.syncImported.newValue) || { 'keys': [] };
         var touched = KEYS.filter(function (k) {
-            return (changes[k] && !isOwnWrite(k, changes[k])) || imported.keys.indexOf(k) !== -1;
+            var isEdit = !!changes[k] && !takeOwnWrite(k, changes[k]);
+            return isEdit || imported.keys.indexOf(k) !== -1;
         });
         if (!touched.length) {
             return;

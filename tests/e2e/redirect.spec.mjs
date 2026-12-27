@@ -1738,6 +1738,101 @@ const pushesLeft = [await machineTurn(slow), await machineTurn(fast)];
 record('S29e two machines whose clocks differ end up with the last edit and stop pushing',
   fastTook === 'https://slow-2.example/' && slow.url === fast.url && sharedUrl() === fast.url && pushesLeft.join() === '0,0',
   JSON.stringify({ slow: slow.url, fast: fast.url, file: sharedUrl(), pushesAfter: pushesLeft.join() }));
+
+// --- Scenario 30: the engine knows its own writes by their value, for a second
+// after each. A value answers for one change only: saved again by the person
+// within that second, it is an edit. "Within that second" is not left to the
+// speed of the box: the worker's one-second timers are held, so a value the
+// engine has listed stays listed until the row lets its timer go. `heard` is
+// what the worker was told of the address, in order.
+const VALUE_A = 'https://value-a.example/';
+const VALUE_B = 'https://value-b.example/';
+async function holdSecond() {
+  await beforeConnect(HERE, 1000);
+  sharedFile = JSON.stringify(remoteDoc(HERE, 1000));
+  await ops.evaluate((s) => chrome.storage.local.set(s), onFile);
+  await worker().evaluate(() => {
+    self.__realTimeout = self.setTimeout;
+    self.__seconds = []; // the held timers: { go, gone }
+    self.setTimeout = (work, ms, ...rest) => {
+      if (ms !== 1000) return self.__realTimeout(work, ms, ...rest);
+      const timer = { gone: false, go: () => { timer.gone = true; work(); } };
+      return self.__seconds.push(timer);
+    };
+    self.__heard = [];
+    self.__listen = (c, ns) => { if (ns === 'local' && c.url) self.__heard.push(c.url.newValue); };
+    chrome.storage.onChanged.addListener(self.__listen);
+  });
+}
+async function letSecondGo() {
+  await worker().evaluate(() => {
+    self.setTimeout = self.__realTimeout;
+    chrome.storage.onChanged.removeListener(self.__listen);
+    self.__seconds.filter((s) => !s.gone).forEach((s) => s.go());
+  });
+}
+const heard = () => worker().evaluate(() => self.__heard);
+// The file holds `url` with a later time, and the engine takes it.
+async function engineWrites(url, at) {
+  const before = (await heard()).length;
+  sharedFile = JSON.stringify(remoteDoc(url, at));
+  await syncIt();
+  await waitFor(`the worker to hear its own write of ${url}`, async () => (await heard()).length === before + 1);
+}
+const ownFacts = async () => {
+  const local = await localState(ops);
+  return {
+    heard: (await heard()).map((u) => u.split('.')[0].split('-').pop()).join(), url: local.url, at: local.syncStamps.url,
+    file: sharedUrl(), puts: sharedPuts.length, secondsOver: await worker().evaluate(() => self.__seconds.filter((s) => s.gone).length),
+  };
+};
+
+await holdSecond();
+await engineWrites(VALUE_A, 10_000);
+await engineWrites(VALUE_B, 20_000);
+sharedPuts.length = 0;
+await editIt(VALUE_A);
+await waitFor('the worker to hear the edit', async () => (await heard()).length === 3);
+await quiet();
+const goneBack = await ownFacts();
+await letSecondGo();
+record('S30a going back to a value the engine wrote a moment ago is an edit: later than what it replaces, and sent',
+  goneBack.heard === 'a,b,a' && goneBack.secondsOver === 0 && goneBack.url === VALUE_A && goneBack.at > 20_000 &&
+    goneBack.file === VALUE_A && goneBack.puts === 1, JSON.stringify(goneBack));
+
+await holdSecond();
+sharedPuts.length = 0;
+await engineWrites(VALUE_A, 10_000);
+await quiet();
+const ownOnly = await ownFacts();
+await letSecondGo();
+record("S30b the engine's own write is no edit: it keeps its time and nothing is sent",
+  ownOnly.heard === 'a' && ownOnly.secondsOver === 0 && ownOnly.url === VALUE_A && ownOnly.at === 10_000 && ownOnly.puts === 0,
+  JSON.stringify(ownOnly));
+
+// The engine writes A, B and A again. The timer of the first A goes off after
+// the second A is listed and before its change is heard.
+await holdSecond();
+await engineWrites(VALUE_A, 10_000);
+await engineWrites(VALUE_B, 20_000);
+sharedPuts.length = 0;
+await worker().evaluate((again) => {
+  const area = chrome.storage.local;
+  const real = area.set;
+  area.set = function (items, ...rest) {
+    if (items.url === again) {
+      area.set = real;
+      self.__seconds[0].go();
+    }
+    return real.call(area, items, ...rest);
+  };
+}, VALUE_A);
+await engineWrites(VALUE_A, 30_000);
+await quiet();
+const twice = await ownFacts();
+await letSecondGo();
+record("S30c the timer of an earlier write of a value leaves a later write of it on the list",
+  twice.heard === 'a,b,a' && twice.secondsOver === 1 && twice.at === 30_000 && twice.puts === 0, JSON.stringify(twice));
 await worker().evaluate(() => { Object.assign(self.TabSetGoSync.providers.get('browser'), self.__real); });
 await setState(ops, { local: { url: TARGET, syncProvider: 'off' } });
 sharedDav.close();
