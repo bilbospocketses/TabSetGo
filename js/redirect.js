@@ -19,6 +19,25 @@
         }
     }
 
+    // Angular defines resumeBootstrap once the page has been read to its end.
+    // An answer from storage can come before that, and this script itself runs
+    // before it. Angular's own DOMContentLoaded listener is older than the one
+    // here, so it has run by then.
+    var started = false;
+    function showAppsPage() {
+        if (started) {
+            return;
+        }
+        started = true;
+        if (angular.resumeBootstrap) {
+            angular.resumeBootstrap();
+        } else {
+            document.addEventListener("DOMContentLoaded", function () {
+                angular.resumeBootstrap();
+            });
+        }
+    }
+
     try {
         chrome.storage.local.get(["url", "tab.selected", "always-tab-update"], function (items) {
             if (items.url) {
@@ -28,7 +47,7 @@
             // An empty url is a choice: the person cleared the address to get
             // the apps page. Only a url that isn't there at all is a lost one.
             if (items.url !== undefined) {
-                return angular.resumeBootstrap();
+                return showAppsPage();
             }
 
             // The local copy of the url can be lost (interrupted writes, missed
@@ -38,7 +57,7 @@
             // back to sync and heal local so the next tab takes the fast path. (#235)
             chrome.storage.sync.get(["url", "always-tab-update"], function (synced) {
                 if (chrome.runtime.lastError || !synced || !synced.url) {
-                    return angular.resumeBootstrap();
+                    return showAppsPage();
                 }
                 var repaired = { "url": synced.url };
                 if (synced["always-tab-update"] !== undefined) {
@@ -51,6 +70,6 @@
     } catch(e){
         // If anything goes wrong with the redirection logic, fail to custom apps page.
         console.error(e);
-        angular.resumeBootstrap();
+        showAppsPage();
     }
 })(angular);

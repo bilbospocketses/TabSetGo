@@ -1741,6 +1741,54 @@ record('S15 "Open in a new window" works without the tabs right',
   `link=${!!windowLink} tabs per window=${JSON.stringify(windows)} optional=${optional.join()}`);
 await apps.close();
 
+// --- Scenario 24: redirect.js starts the Apps page whenever its answer comes.
+// Angular can only be started once the page has been read to its end, and
+// storage may answer before that. `how` forces the order for redirect.js's own
+// read (the one that asks for 'tab.selected'); every other read is the real one.
+// The page's controller asks for the granted permissions once per start.
+async function appsPageWhen(how, answer) {
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.addInitScript(([how, answer]) => {
+    const get = chrome.storage.local.get.bind(chrome.storage.local);
+    chrome.storage.local.get = (keys, cb) => {
+      if (!Array.isArray(keys) || !keys.includes('tab.selected')) return get(keys, cb);
+      window.__asked = document.readyState;
+      if (how === 'throws') throw new Error('storage is not there');
+      if (how === 'first') return cb(answer);
+      return addEventListener('load', () => setTimeout(() => cb(answer), 0));
+    };
+    const getAll = chrome.permissions.getAll.bind(chrome.permissions);
+    window.__starts = 0;
+    chrome.permissions.getAll = (cb) => { window.__starts++; return getAll(cb); };
+    chrome.tabs.getCurrent = () => { window.__redirectAt = document.readyState; };
+  }, [how, answer]);
+  await page.goto(appsPage);
+  // Past the load event and one timer turn, so the last of the three orders has
+  // been through it too; starting Angular is one synchronous step.
+  await page.evaluate(() => new Promise((r) => setTimeout(() => setTimeout(r, 0), 0)));
+  const seen = await page.evaluate(() => ({
+    asked: window.__asked, starts: window.__starts, redirectAt: window.__redirectAt,
+    rendered: !document.querySelector('[ng-cloak]'),
+  }));
+  await page.close();
+  return { ...seen, errors };
+}
+await setState(ops, { local: { url: '', syncOptions: false } });
+const wellStarted = (s) => s.asked === 'loading' && s.rendered && s.starts === 1 && s.errors.length === 0;
+const answeredFirst = await appsPageWhen('first', { url: '' });
+record('S24a the Apps page renders, once, when storage answers before the page is read to its end',
+  wellStarted(answeredFirst), JSON.stringify(answeredFirst));
+const thrown = await appsPageWhen('throws');
+record('S24b the Apps page renders, once, when asking storage fails at once', wellStarted(thrown), JSON.stringify(thrown));
+const answeredLast = await appsPageWhen('last', { url: '' });
+record('S24c the Apps page renders, once, when storage answers after the page has loaded',
+  wellStarted(answeredLast), JSON.stringify(answeredLast));
+const filledFirst = await appsPageWhen('first', { url: 'https://example.com/', 'always-tab-update': true });
+record('S24d a filled address is followed at once, without waiting for the page',
+  filledFirst.redirectAt === 'loading' && filledFirst.starts === 0, JSON.stringify(filledFirst));
+
 // --- Scenario 16: the welcome page asks for nothing that isn't there
 const welcome = await context.newPage();
 await welcome.goto(`chrome-extension://${extId}/welcome.html`);

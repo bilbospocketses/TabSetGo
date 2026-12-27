@@ -101,6 +101,9 @@ Historical release notes prior to this file live in [changes.txt](changes.txt).
   sync had ever been on, because the flag there is never cleared. That
   replaced the redirect URL with an old one and turned the background mirror
   on again. Only a fresh install restores from `storage.sync` now.
+- The Apps page stayed blank if storage answered before the page had been read
+  to its end, or failed at once. 4.1.0 has the first of the two, but only a test
+  that forced the order showed it there; 400 ordinary openings did not.
 - With Browser sync on, a change from another machine was copied as it came, so
   an older URL could replace a newer one here. Its change times are compared
   now, as with every other provider. Changes from a 4.0 machine, which carry
