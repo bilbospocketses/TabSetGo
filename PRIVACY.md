@@ -44,7 +44,8 @@ time after that. If that worries you, replace the app password at your server.
 
 **Disconnect** on the options page removes a provider's sign-in, server
 details, or folder reference from this browser. Switching to another provider
-or turning sync off does not remove them.
+or turning sync off does not remove them. Sync is set up, and disconnected, in
+a normal window only, not in a private one.
 
 ## What sync sends, to whom, and when
 
@@ -67,9 +68,9 @@ time each of them last changed. The Apps page's settings are not synced.
 
 **When:** about two seconds after you change one of these settings. The
 extension also checks the provider for newer settings when its background part
-starts, every 15 minutes, when you open the options page, and when you connect
-or click **Sync now**. If the provider's copy is missing or older, it sends
-yours.
+starts, every 15 minutes, when you open the options page, when you connect or
+click **Sync now**, and, with Browser sync, when a change from another machine
+arrives. If the provider's copy is missing or older, it sends yours.
 
 After you disconnect a provider, nothing more is sent to it. What is already
 there stays there; delete it at the provider if you want it gone. Turning
