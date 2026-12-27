@@ -47,11 +47,15 @@
                             <input type="checkbox" ng-model="alwaysTabUpdate" ng-change="changeRedirect(alwaysTabUpdate)"> Always update tab, not redirect
                         </label>
                         <p class="hint">
-                            Navigates the tab instead of redirecting it, which leaves the cursor in the
-                            address bar so you can start typing a search right away.
+                            Navigates the tab instead of redirecting it. Whether the cursor then stays in
+                            the address bar is up to the browser; TabSetGo can't control it.
                         </p>
                     </div>
-                    <div class="setting-card">
+                    <div class="setting-card" ng-show="privateWindow">
+                        <h3>Sync across devices</h3>
+                        <p class="hint">Sync is set up in a normal window.</p>
+                    </div>
+                    <div class="setting-card" ng-hide="privateWindow">
                         <h3>Sync across devices</h3>
                         <p class="hint">
                             Off by default; your settings stay on this machine. Pick a provider and TabSetGo
@@ -66,6 +70,7 @@
                                 <span class="provider-note" ng-bind="p.note"></span>
                             </label>
                         </div>
+                        <p class="hint sync-connection" ng-show="syncConnectionText" ng-bind="syncConnectionText"></p>
                         <div class="provider-config" ng-show="providerChoice === 'dropbox' || providerChoice === 'onedrive' || providerChoice === 'gdrive'">
                             <button title="Connect account" ng-click="connectOAuth(providerChoice)">Connect account&#8230;</button>
                         </div>
@@ -77,7 +82,12 @@
                             <input type="text" ng-model="webdav.username" placeholder="Username">
                             <input type="password" ng-model="webdav.appPassword" placeholder="App password">
                             <button title="Connect WebDAV" ng-click="connectWebdav()">Connect</button>
-                            <p class="hint">Use an app password, not your real password.</p>
+                            <p class="hint">
+                                Use an app password, not your real password. TabSetGo stores it encrypted in this
+                                browser until you disconnect. The key is in the same browser profile, so someone who
+                                copies the whole profile may get both. Use an <code>https://</code> address:
+                                <code>http://</code> sends your user name and password unprotected.
+                            </p>
                         </div>
                         <p class="hint" ng-if="!folderSupported">
                             "Synced folder" isn't available here: some browsers disable the File System Access
@@ -90,6 +100,18 @@
                             <button title="Sync now" ng-click="syncNow()" ng-disabled="providerChoice === 'off'">Sync now</button>
                             <span class="hint" ng-bind="syncStatusText"></span>
                         </div>
+                        <div class="stored-connections" ng-show="storedConnections.length">
+                            <h4>Stored on this machine</h4>
+                            <div class="stored-connection" ng-repeat="c in storedConnections">
+                                <span class="provider-label" ng-bind="c.label"></span>
+                                <button title="Disconnect {{c.label}}" ng-click="disconnect(c.id)">Disconnect</button>
+                            </div>
+                            <p class="hint">
+                                Your sign-in, server details or folder choice stay here when you switch providers or
+                                turn sync off. Disconnect removes them from this browser and stops syncing with that
+                                provider. The settings file at the provider isn't deleted.
+                            </p>
+                        </div>
                     </div>
                     <div class="setting-card">
                         <h3>Backup &amp; transfer</h3>
@@ -100,6 +122,7 @@
                         <button title="Download settings" ng-click="exportSettings()">Download settings</button>
                         <button title="Load settings" ng-click="importSettingsClick()">Load settings</button>
                         <input type="file" id="import-file" accept="application/json,.json" style="display:none">
+                        <p class="hint import-error" role="alert" ng-show="importError" ng-bind="importError"></p>
                     </div>
                     <div class="setting-card">
                         <h3>Appearance</h3>
@@ -165,11 +188,30 @@
                     <div class="setting-card">
                     <h3>Where these are used</h3>
                     <p>
-                        The <em>required permissions</em> are used mostly by the options page.
+                        The <em>required permissions</em>:
                     </p>
-                    <p>
-                        They allow the extension to display icons and save data either locally or to your Google Account (if you've enabled syncing in your browser and enabled extension syncing).
-                    </p>
+                    <dl>
+                        <dt><em>storage</em></dt>
+                        <dd>
+                            Keeps your address and settings in this browser, along with the sign-in of a sync provider you connect (password and tokens encrypted). With Browser sync turned on, it also keeps your address and settings in your browser account.
+                        </dd>
+                        <dt><em>favicon</em></dt>
+                        <dd>
+                            Shows site icons on the 'Apps' page and on the one-click links of the options page.
+                        </dd>
+                        <dt><em>alarms</em></dt>
+                        <dd>
+                            Wakes the extension every 15 minutes to look for newer settings at your sync provider. With sync off, it sends nothing.
+                        </dd>
+                        <dt><em>identity</em></dt>
+                        <dd>
+                            Opens the sign-in window when you connect Dropbox, OneDrive or Google Drive, and renews the Google Drive sign-in. TabSetGo doesn't ask the browser who you are.
+                        </dd>
+                        <dt><em>Access to all websites</em> (&lt;all_urls&gt;)</dt>
+                        <dd>
+                            Lets sync reach the provider you connect; your own WebDAV server can be at any address. Only sync uses it: opening your new tab address and showing site icons don't need it. TabSetGo doesn't read or change the pages you visit.
+                        </dd>
+                    </dl>
                     <p>
                         The <em>optional permissions</em> are used by the custom new tab 'Apps' page.
                     </p>
@@ -177,17 +219,11 @@
                         All of the optional permissions provide more functionality than the 'Apps' page needs, but extensions have to select permissions in their entirety for even a small subset of abilities. Here's how the 'Apps' page uses them.
                     </p>
                     <dl>
-                        <dt>
-                            <em>tabs</em>: <strong>"Access your tabs and browsing activity"</strong>
-                        </dt>
-                        <dd>
-                            The 'tabs' permission is used to open apps in a new window (available in the rollover links). It's a nice-to-have feature, but is not necessary. If you don't trust this permission, leave it disabled. Only power users would be opening apps in new windows. See the <a href="http://developer.chrome.com/extensions/tabs" title="tabs summary" target="_blank">development documents</a> for more.
-                        </dd>
                          <dt>
-                             <em>topSites</em>: <strong>"Read and modify your browsing history"</strong>
+                             <em>topSites</em>: <strong>"Read a list of your most frequently visited websites"</strong>
                          </dt>
                          <dd>
-                             This permission is bundled in the same warning as the history permission (which isn't used by this extension). The 'topSites' permission simply allows getting the top 20 most visited sites. The warning you get when enabling this permission is silly because it can't read any more of your history than the recent sites, and has no way to modify your history. See the <a href="http://developer.chrome.com/extensions/topSites" title="topSites summary" target="_blank">development documents</a> for more.
+                             The 'Apps' page shows up to 20 of these sites; you choose how many. The permission gives access to that list only, not to the rest of your browsing history, and can't change your history. See the <a href="http://developer.chrome.com/extensions/topSites" title="topSites summary" target="_blank">development documents</a> for more.
                          </dd>
                          <dt>
                              <em>management</em>: <strong>"Manage your apps, extensions, and themes"</strong>
@@ -196,7 +232,7 @@
                             The custom 'Apps' page only needs the 'apps' part of this permission. In fact, I have to filter out extensions and themes because everything is returned in the query. By 'manage', this means the extension can allow you to view, create, edit, or delete apps. Currently, the custom 'Apps' page retrieves apps and allows you to uninstall apps directly from within the 'Apps' page. You're provided confirmation. Generally, you should be cautious about enabling this permission in extensions, because it also allows extensions to install apps or uninstall the extension itself. Unfortunately, the permission is all or nothing, otherwise I'd request the bare minimum. This is the only required permission for the custom 'Apps' page to make sense.  See the <a href="http://developer.chrome.com/extensions/management" title="management summary" target="_blank">development documents</a> for more.
                         </dd>
                         <dt>
-                            <em>bookmarks</em>: <strong>"Read and modify your bookmarks"</strong>
+                            <em>bookmarks</em>: <strong>"Read and change your bookmarks"</strong>
                         </dt>
                         <dd>
                             Again, an all-or-nothing permission. The 'Apps' page can display between 5 and 40 bookmarks from your bookmarks bar. There's no modification going on. See the <a href="http://developer.chrome.com/extensions/bookmarks" title="bookmarks summary" target="_blank">development documents</a> for more.

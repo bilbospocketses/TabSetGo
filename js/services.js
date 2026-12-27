@@ -166,25 +166,16 @@
 
             newWindow: function (url) {
                 var deferred = $q.defer();
-
-                // window create is in tabs permission for some reason
-                verify('tabs', function (allowed) {
-                    if (!allowed) {
+                chrome.windows.create({focused: true, url: url}, function (window) {
+                    if (chrome.runtime.lastError) {
+                        $log.error(chrome.runtime.lastError.message);
                         return $rootScope.$apply(function () {
-                            deferred.reject('tabs permission');
+                            deferred.reject(chrome.runtime.lastError.message);
                         });
                     }
-                    return chrome.windows.create({focused: true, url: url}, function (window) {
-                        if (chrome.runtime.lastError) {
-                            $log.error(chrome.runtime.lastError.message);
-                            return $rootScope.$apply(function () {
-                                deferred.reject(chrome.runtime.lastError.message);
-                            });
-                        }
 
-                        return $rootScope.$apply(function () {
-                            deferred.resolve(window);
-                        });
+                    return $rootScope.$apply(function () {
+                        deferred.resolve(window);
                     });
                 });
                 return deferred.promise;
@@ -297,9 +288,44 @@
                 return deferred.promise;
             },
 
-            saveSetting: Storage.saveSync,
+            // The Apps page's own settings live on this machine only.
+            saveSetting: Storage.saveLocal,
 
-            getSetting: Storage.getSync,
+            /**
+             * Read the Apps page's settings. Up to 4.1.0 they were kept in storage.sync, also with sync off. The
+             * first read takes those over: only what local doesn't have, and only once, so an old value never
+             * replaces a later one. The copies in sync stay, for a machine that has not taken them over yet. If sync
+             * can't be read, nothing is marked and the next opening tries again.
+             *
+             * @param {string[]} keys
+             * @returns {Promise} the settings that are stored
+             */
+            getSetting: function (keys) {
+                var marker = 'appsSettingsFromSync';
+                var query = keys.concat(marker);
+                return Storage.getLocal(query).then(function (local) {
+                    if (local[marker]) {
+                        return local;
+                    }
+                    return Storage.getSync(keys).then(function (synced) {
+                        // read again: another Apps page may have saved in the meantime
+                        return Storage.getLocal(query).then(function (current) {
+                            var takeOver = {};
+                            takeOver[marker] = true;
+                            keys.forEach(function (key) {
+                                if (current[key] === undefined && synced[key] !== undefined) {
+                                    takeOver[key] = synced[key];
+                                }
+                            });
+                            var settings = angular.extend({}, current, takeOver);
+                            var show = function () { return settings; };
+                            return Storage.saveLocal(takeOver).then(show, show);
+                        });
+                    }, function () {
+                        return local;
+                    });
+                });
+            },
 
             getBookmarksBar: function (limit) {
                 limit = limit || 10;
@@ -348,27 +374,6 @@
 
     services.service('Storage', ['$q', '$rootScope', '$log', function ($q, $rootScope, $log) {
         return {
-
-            saveSync: function (obj) {
-                var deferred = $q.defer();
-                if (angular.isObject(obj) === false || Object.keys(obj).length === 0) {
-                    deferred.reject();
-                } else {
-                    chrome.storage.sync.set(obj, function () {
-                        if (chrome.runtime.lastError) {
-                            $log.error(chrome.runtime.lastError.message);
-                            return $rootScope.$apply(function () {
-                                deferred.reject(chrome.runtime.lastError.message);
-                            });
-                        }
-
-                        return $rootScope.$apply(function () {
-                            deferred.resolve();
-                        });
-                    });
-                }
-                return deferred.promise;
-            },
 
             getSync: function (obj) {
                 var query = [];

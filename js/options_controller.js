@@ -15,6 +15,7 @@
             // page always reads and writes storage.local and just asks the
             // engine to pull before displaying.
             $scope.folderSupported = (typeof window.showDirectoryPicker === 'function');
+            $scope.privateWindow = !!chrome.extension.inIncognitoContext;
 
             $scope.syncProviders = [
                 { id: 'off', label: 'Off', note: 'Settings stay on this machine.', available: true },
@@ -34,19 +35,51 @@
                 return $q.when(chrome.runtime.sendMessage(message).catch(function () { return null; }));
             }
 
-            function refreshSyncStatus() {
-                return sendSync({ 'type': 'tabsetgo-sync-status' }).then(function (s) {
-                    if (!s || s.error) {
-                        $scope.syncStatusText = '';
-                    } else if (s.lastError) {
-                        $scope.syncStatusText = 'Last sync problem: ' + s.lastError;
-                    } else if (s.lastPull) {
-                        $scope.syncStatusText = 'Last synced ' + new Date(s.lastPull).toLocaleTimeString();
-                    } else {
-                        $scope.syncStatusText = '';
+            // Three separate lines, so that none hides another: whether the
+            // chosen provider is connected, how the last sync went, and which
+            // providers have something stored here to remove.
+            $scope.storedConnections = [];
+
+            // How the last sync went is asked for from two places. An answer
+            // that was asked for before the one on the page is out of date.
+            var asked = 0;
+            var shown = 0;
+            function lastSyncLine() {
+                var mine = ++asked;
+                return function (lastError, lastPull) {
+                    if (mine < shown) {
+                        return;
                     }
+                    shown = mine;
+                    $scope.syncStatusText = lastError ? 'Last sync problem: ' + lastError
+                        : lastPull ? 'Last synced ' + new Date(lastPull).toLocaleTimeString()
+                        : '';
+                };
+            }
+
+            function refreshSyncStatus() {
+                var show = lastSyncLine();
+                return sendSync({ 'type': 'tabsetgo-sync-status' }).then(function (s) {
+                    $scope.storedConnections = (s && s.stored) || [];
+                    $scope.syncConnectionText = (s && s.detail)
+                        ? (s.connected ? '' : 'Not connected. ') + s.detail
+                        : '';
+                    show(s && s.lastError, s && s.lastPull);
                 });
             }
+
+            // An upload ends about two seconds after the sync that asked for
+            // it, and only then is it known how that went. Only this line is
+            // drawn again: the form may hold what the person is typing.
+            chrome.storage.onChanged.addListener(function (changes, area) {
+                if (area !== 'local' || !(changes.syncLastPush || changes.syncLastPull || changes.syncLastError)) {
+                    return;
+                }
+                var show = lastSyncLine();
+                $q.when(chrome.storage.local.get(['syncLastError', 'syncLastPull'])).then(function (items) {
+                    show(items.syncLastError, items.syncLastPull);
+                });
+            });
 
             function refreshProviderAvailability() {
                 return sendSync({ 'type': 'tabsetgo-sync-list' }).then(function (res) {
@@ -74,6 +107,7 @@
                         $scope.providerChoice = result.syncProvider || 'off';
                         $scope.url = result.url;
                         $scope.alwaysTabUpdate = result['always-tab-update'];
+                        $scope.valuesLoaded = true;
                         return refreshSyncStatus();
                     })
                     .then(refreshProviderAvailability);
@@ -92,7 +126,10 @@
 
             $scope.save = function () {
                 var options = {
-                    'url': $scope.url,
+                    // An empty field means the apps page, and storage drops an
+                    // undefined value, so it is written as "". Before the
+                    // stored url is on the page, leave it as it is.
+                    'url': $scope.valuesLoaded ? ($scope.url || '') : $scope.url,
                     'always-tab-update': $scope.alwaysTabUpdate
                 };
                 // storage.local is the source of truth; the sync engine
@@ -128,6 +165,17 @@
 
             $scope.syncNow = function () {
                 sendSync({ 'type': 'tabsetgo-sync-now' }).then(loadValues);
+            };
+
+            $scope.disconnect = function (id) {
+                sendSync({ 'type': 'tabsetgo-sync-disconnect', 'id': id }).then(function (res) {
+                    return loadValues().then(function () {
+                        if (!res || !res.ok) {
+                            $scope.syncStatusText = 'Disconnect failed: ' +
+                                ((res && res.error) || 'the extension did not answer');
+                        }
+                    });
+                });
             };
 
             function storeFolderHandle(handle) {
@@ -234,21 +282,31 @@
                     if (!file) {
                         return;
                     }
+                    $scope.$apply(function () { $scope.importError = ''; });
                     file.text().then(function (text) {
-                        return chrome.runtime.sendMessage({
-                            'type': 'tabsetgo-sync-import',
-                            'doc': JSON.parse(text)
-                        });
-                    }).then(function () {
+                        var doc;
+                        try {
+                            doc = JSON.parse(text);
+                        } catch (e) {
+                            return { 'ok': false, 'kind': 'not settings' };
+                        }
+                        return chrome.runtime.sendMessage({ 'type': 'tabsetgo-sync-import', 'doc': doc });
+                    }).catch(function (e) {
+                        $log.error('import failed', e);
+                        return null;
+                    }).then(function (res) {
                         importInput.value = '';
                         $scope.$apply(function () {
+                            if (!res || !res.ok) {
+                                $scope.importError = res && res.kind === 'not settings'
+                                    ? 'This is not a TabSetGo settings file. Nothing was changed.'
+                                    : 'The settings could not be loaded. Please try again.';
+                                return;
+                            }
                             loadValues();
                             $scope.show_saved = true;
                             $timeout(function () { $scope.show_saved = false; }, 3500);
                         });
-                    }).catch(function (e) {
-                        importInput.value = '';
-                        $log.error('import failed', e);
                     });
                 });
             }
@@ -290,6 +348,9 @@
                 getPermissions();
             });
 
+            // Not after the sync below: Disconnect must be there even while a
+            // server keeps that sync waiting.
+            refreshSyncStatus();
             getOptions();
             getPermissions();
         }

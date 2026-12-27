@@ -14,12 +14,12 @@ and suffered from a long-standing settings bug; see *What the fork fixes* below.
 Sets a custom URL to load in new tabs. Choose from:
 
 * Chrome's about pages
-* NewTab, Extensions, Downloads, History
+* Extensions, History, Downloads, Bookmarks
 * Popular URLs
 * Your own URL — including a local file (`file:///...`), so you can build your
   own new tab page
-* Or leave the URL blank for the built-in Apps page (clear, focused address
-  bar, optional top sites + bookmarks bar)
+* Or leave the URL blank for the built-in Apps page (optional top sites +
+  bookmarks bar)
 * Light and dark themes — follows your OS by default, with a System / Light /
   Dark choice in options, applied across all pages with no white flash
 
@@ -33,8 +33,11 @@ Chrome. Pick a provider in options:
 * **WebDAV** — Nextcloud, ownCloud, Synology, or any WebDAV server, with an
   app password
 * **Dropbox / OneDrive / Google Drive** — direct cloud sync to an app-scoped
-  folder in your own account (each needs a one-time app registration — see
-  [docs/oauth-setup.md](docs/oauth-setup.md))
+  folder in your own account (each stays disabled until its one-time app
+  registration is done — see [docs/oauth-setup.md](docs/oauth-setup.md))
+
+**Disconnect** in options removes a provider's stored sign-in, server details
+or folder from this browser, and nothing more is sent to it.
 
 Plus settings **export/import** as a plain JSON file. Whatever you pick,
 `storage.local` stays the source of truth and new tabs never wait on the
@@ -65,6 +68,8 @@ can no longer overwrite your URL while sync is off. See
 * From source: clone this repo, open `chrome://extensions`, enable Developer
   mode, click **Load unpacked**, and select the repo folder.
 
+TabSetGo needs a browser based on Chromium 104 or newer.
+
 ### Missing local files?
 
 To redirect to a `file:///` URL, go to `chrome://extensions`, open TabSetGo's
@@ -72,9 +77,8 @@ To redirect to a `file:///` URL, go to `chrome://extensions`, open TabSetGo's
 
 ### Omnibar focus
 
-With the built-in Apps page you can type straight into the address bar. With a
-custom URL, the browser controls address bar focus and extensions cannot
-change it — `CTRL+L` jumps to the address bar.
+The browser decides whether a new tab puts the cursor in the address bar;
+TabSetGo can't control it. `CTRL+L` jumps to the address bar.
 
 ## Development
 
@@ -86,12 +90,14 @@ npm run test:e2e
 ```
 
 The suite loads the unpacked extension in Chromium (new headless) via
-Playwright and covers the self-heal path, save semantics, and the sync opt-in.
+Playwright and covers the self-heal path, save semantics, the sync opt-in,
+Disconnect, and what an update must leave alone.
 CI runs it on every push and pull request.
 
 ## Credits & license
 
-No data collection, no telemetry, no external requests — see
+No data collection and no telemetry. With sync off, the extension makes no
+external requests; with sync on, it talks only to the provider you chose — see
 [PRIVACY.md](PRIVACY.md).
 
 MIT — see [LICENSE](LICENSE). Based on New Tab Redirect, © Jim Schubert.

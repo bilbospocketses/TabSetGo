@@ -93,6 +93,10 @@
             return removeHandle();
         },
 
+        'stored': function () {
+            return getHandle().then(Boolean);
+        },
+
         'pull': function () {
             return grantedHandle().then(function (handle) {
                 if (!handle) {
@@ -103,7 +107,9 @@
                 }).then(function (file) {
                     return file.text();
                 }).then(function (text) {
-                    return JSON.parse(text);
+                    // push() makes the file before it writes it; cut off in
+                    // between, it leaves an empty one, which is no file yet
+                    return text === '' ? null : JSON.parse(text);
                 }).catch(function (e) {
                     if (e && e.name === 'NotFoundError') {
                         return null;
@@ -113,12 +119,14 @@
             });
         },
 
-        'push': function (doc) {
+        'push': function (doc, signal) {
             return grantedHandle().then(function (handle) {
                 if (!handle) {
                     throw new Error('no folder chosen');
                 }
+                signal.throwIfAborted();
                 return handle.getFileHandle(FILE, { 'create': true }).then(function (fh) {
+                    signal.throwIfAborted();
                     return fh.createWritable();
                 }).then(function (writable) {
                     return writable.write(JSON.stringify(doc)).then(function () {

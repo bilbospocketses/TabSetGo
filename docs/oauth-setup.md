@@ -2,10 +2,12 @@
 
 The Dropbox, OneDrive, and Google Drive sync providers each need a one-time
 app registration in that vendor's developer console. Each registration
-produces a **client ID** — a public identifier (these are PKCE public
-clients; there are no secrets anywhere in this setup) — which goes into
-[`js/sync/config.js`](../js/sync/config.js). Until an ID is filled in, that
-provider's row in the sync picker shows "needs setup" and stays disabled.
+produces a **client ID** — a public identifier (Dropbox and OneDrive sign in
+with PKCE, Google Drive with the implicit grant; no secret is used anywhere in
+this setup) — which goes into [`js/sync/config.js`](../js/sync/config.js).
+Until an ID is filled in, that provider's row in the sync picker says "Needs a
+one-time app registration - see docs/oauth-setup.md in the repo." and stays
+disabled.
 
 **Recommended order: start Google first.** Its sensitive-scope verification
 takes days to weeks (although test-user mode works immediately), while
@@ -136,7 +138,7 @@ offline_access
    screen** (newer consoles label this area **Google Auth Platform**):
    - User type: **External**.
    - App name `TabSetGo`, your support email, your developer contact email.
-   - Authorized domain: `github.io`. Homepage — the repo URL:
+   - Authorized domain: `github.com`. Homepage — the repo URL:
 
 ```text
 https://github.com/bilbospocketses/TabSetGo
@@ -197,13 +199,16 @@ NS.config = {
 For **each configured cloud provider**:
 
 1. Options → Sync → select the provider → **Connect account…** → complete
-   the vendor's consent screen → the status line shows connected.
+   the vendor's consent screen → the line under the picker says "Connected to
+   your …".
 2. Change the redirect URL → wait ~3 seconds → confirm the settings file
    changed on the provider's side (Dropbox app folder / OneDrive
    `Apps/TabSetGo` / Drive app data, checked via a second machine).
 3. On a second browser or machine: connect the same account → **Sync now**
    → the settings arrive.
-4. Disconnect → confirm tokens are cleared (status shows not connected).
+4. Under **Stored on this machine**, click **Disconnect** → the picker returns
+   to **Off** and that provider's Disconnect button is gone, which means its
+   tokens are cleared.
 
 Also cover in the same pass:
 

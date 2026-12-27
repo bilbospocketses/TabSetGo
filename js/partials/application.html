@@ -10,7 +10,7 @@
            title="Open {{app.name}} in a pinned tab" class="special-href"><i class="fa fa-2x fa-thumb-tack"></i></a>
         <a chrome-href="app.appLaunchUrl" ng-if="app.type != 'packaged_app'" chrome-new-tab="app.id"
            title="Open {{app.name}} in a new tab" class="special-href"><i class="fa fa-2x fa-level-up"></i></a>
-        <a chrome-href="app.appLaunchUrl" ng-if="app.type != 'packaged_app' && permissions.tabs == true" chrome-new-window="app.id"
+        <a chrome-href="app.appLaunchUrl" ng-if="app.type != 'packaged_app'" chrome-new-window="app.id"
            title="Open {{app.name}} in a new window" class="special-href"><i class="fa fa-2x fa-external-link"></i></a>
         <a chrome-href="app.optionsUrl" chrome-options="app.id" ng-if="app.optionsUrl" title="Open options for {{app.name}}" class="special-href"><i
                 class="fa fa-2x fa-wrench"></i></a>

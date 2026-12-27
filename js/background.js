@@ -4,6 +4,7 @@ importScripts(
     'sync/doc.js',
     'sync/providers.js',
     'sync/config.js',
+    'sync/secrets.js',
     'sync/oauth.js',
     'sync/providers/browser.js',
     'sync/providers/folder.js',
@@ -35,6 +36,7 @@ function init() {
 // Pre-storage-API versions persisted syncOptions as a string; normalize so
 // the strict boolean checks behave. Idempotent, runs at every worker start.
 async function normalizeLegacyOptions() {
+    if (self.TabSetGoSync.secrets.inPrivateWindow()) return; // the normal worker's to write
     var items = await chrome.storage.local.get('syncOptions');
     if (typeof items.syncOptions === 'string') {
         await chrome.storage.local.set({ 'syncOptions': items.syncOptions === 'true' });
@@ -57,11 +59,10 @@ async function saveInitial() {
     options["usingStorageApi"] = true;
     options["showWelcome"] = true;
 
-    if (!options.url) {
-        log("Using default apps page");
-        // an empty url selects the built-in apps page
-        options.url = "";
-    }
+    // No url is written: an absent url already shows the built-in apps page,
+    // while "" means the person chose that page (redirect.js heals the first
+    // and never the second). A stamped "" from here would also win over the
+    // address in a sync provider this machine is connected to later.
 
     options["lastInstall"] = +new Date();
 
@@ -110,15 +111,22 @@ chrome.runtime.onInstalled.addListener(function (details) {
 
                 var options = {};
 
-                // user previously installed on another machine, either sync or do initial setup
-                if (query["syncOptions"]) {
-                    log("saving sync option setup");
+                // A fresh install restores what browser sync brought from
+                // another machine. An update never does: this machine has its
+                // own settings by then, and sync.syncOptions stays true for
+                // good once browser sync was ever on, so restoring here put an
+                // old address back and turned sync on again.
+                if (details.reason === "install" && query["syncOptions"]) {
+                    log("restoring browser sync");
                     allOptions.forEach(function (elem) {
-                        options[elem] = query[elem];
+                        // the engine's first pull brings the synced settings
+                        if (self.TabSetGoSync.doc.SETTINGS_KEYS.indexOf(elem) === -1) {
+                            options[elem] = query[elem];
+                        }
                     });
 
                     options["lastInstall"] = current;
-                    save(options, "local");
+                    self.TabSetGoSync.engine.restoreBrowserSync(options);
                 } else if(details.reason === "install") {
                     // User hasn't previously installed, save defaults
                     log("saving initial setup (not syncing)");
@@ -140,16 +148,32 @@ chrome.runtime.onInstalled.addListener(function (details) {
 });
 
 chrome.storage.onChanged.addListener(function (changes, namespace) {
-    retrieve("syncOptions", "local", function (items) {
+    // With a private window open, the worker of the normal windows does this;
+    // it hears the same change.
+    if (self.TabSetGoSync.secrets.inPrivateWindow()) return;
+    retrieve(["syncOptions", "syncProvider"], "local", function (items) {
         // sync is opt-in: mirror incoming sync changes only when enabled.
         // (The old loose-equality check let boolean false through, so other
         // machines could clobber local settings with sync turned off.)
-        var syncEnabled = items.syncOptions === true || items.syncOptions === "true";
+        // The provider counts too: 4.1.0 could leave the flag on with another
+        // one, or none, in use. A machine just updated from 4.0 has only the
+        // flag until the engine has stored its provider.
+        var syncEnabled = (items.syncOptions === true || items.syncOptions === "true") &&
+            (items.syncProvider === undefined || items.syncProvider === "browser");
         if (!syncEnabled || namespace !== "sync") return;
+
+        // A machine with 4.1 or later sends a document with the change times of
+        // its settings. Then the engine decides which are newer; copied as they
+        // are, an older address would replace a newer one. A 4.0 machine sends
+        // only the plain keys, which are copied as ever. Whatever else lies in
+        // storage.sync (that machine's sync switch, its Apps page's settings)
+        // is not for this one.
+        var doc = changes.syncDoc && changes.syncDoc.newValue;
+        var hasTimes = !!doc && doc.version === 1;
 
         var saveObj = {};
         for (var key in changes) {
-            if (changes.hasOwnProperty(key)) {
+            if (!hasTimes && self.TabSetGoSync.doc.SETTINGS_KEYS.indexOf(key) !== -1) {
                 var change = changes[key];
                 log('background.js: "%s|%s" changed. "%s" -> "%s"',
                     namespace,
@@ -163,6 +187,9 @@ chrome.storage.onChanged.addListener(function (changes, namespace) {
         if(Object.keys(saveObj).length > 0) {
             log("Saving sync values locally");
             save(saveObj, "local");
+        }
+        if (hasTimes) {
+            self.TabSetGoSync.engine.pullArrived();
         }
     });
 });

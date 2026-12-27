@@ -32,7 +32,9 @@
                         any = true;
                     }
                 });
-                return any ? NS.doc.build(settings, {}) : null;
+                // `plain` tells the merge that these carry no times. It is
+                // never stored or pushed; both build a document of their own.
+                return any ? Object.assign(NS.doc.build(settings, {}), { 'plain': true }) : null;
             });
         },
 

@@ -1,5 +1,6 @@
 /*global self,chrome,crypto,fetch,btoa */
-// Shared OAuth plumbing: PKCE, launchWebAuthFlow, and token storage.
+// Shared OAuth plumbing: PKCE, launchWebAuthFlow, and the tokens (stored
+// encrypted, by secrets.js).
 // launchWebAuthFlow is the one identity API that works identically across
 // Chromium variants (Chrome, Edge, Brave, Opera) - unlike getAuthToken,
 // which is tied to Chrome's Google sign-in.
@@ -58,14 +59,15 @@
         return out;
     }
 
-    function postForm(url, params) {
+    function postForm(url, params, signal) {
         var body = Object.keys(params).map(function (k) {
             return encodeURIComponent(k) + '=' + encodeURIComponent(params[k]);
         }).join('&');
         return fetch(url, {
             'method': 'POST',
             'headers': { 'Content-Type': 'application/x-www-form-urlencoded' },
-            'body': body
+            'body': body,
+            'signal': signal
         }).then(function (res) {
             return res.json().then(function (json) {
                 if (!res.ok) {
@@ -76,25 +78,28 @@
         });
     }
 
-    var TOKENS_KEY = 'oauthTokens';
-
     function getTokens(providerId) {
-        return chrome.storage.local.get([TOKENS_KEY]).then(function (items) {
-            return (items[TOKENS_KEY] || {})[providerId] || null;
-        });
+        return NS.secrets.read(providerId);
     }
 
-    function setTokens(providerId, tokens) {
-        return chrome.storage.local.get([TOKENS_KEY]).then(function (items) {
-            var all = items[TOKENS_KEY] || {};
-            if (tokens) {
-                all[providerId] = tokens;
-            } else {
-                delete all[providerId];
-            }
-            var payload = {};
-            payload[TOKENS_KEY] = all;
-            return chrome.storage.local.set(payload);
+    function setTokens(providerId, tokens, signal) {
+        return NS.secrets.write(providerId, tokens, signal);
+    }
+
+    // What a cloud provider's status says once it is set up. A sign-in that
+    // can't be decrypted any more counts as none.
+    function connection(providerId, connectedDetail) {
+        return getTokens(providerId).then(function (tokens) {
+            return tokens
+                ? { 'connected': true, 'detail': connectedDetail }
+                : { 'connected': false, 'detail': 'Use the Connect account button below.' };
+        }, function (e) {
+            return {
+                'connected': false,
+                'detail': e.kind === 'lost'
+                    ? 'The stored sign-in can\'t be read any more. Use the Connect account button below.'
+                    : e.message
+            };
         });
     }
 
@@ -108,6 +113,7 @@
         'postForm': postForm,
         'getTokens': getTokens,
         'setTokens': setTokens,
+        'connection': connection,
         'redirectUri': function (providerId) {
             return chrome.identity.getRedirectURL(providerId);
         }
