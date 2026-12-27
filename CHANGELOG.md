@@ -102,6 +102,12 @@ Historical release notes prior to this file live in [changes.txt](changes.txt).
   sync had ever been on, because the flag there is never cleared. That
   replaced the redirect URL with an old one and turned the background mirror
   on again. Only a fresh install restores from `storage.sync` now.
+- Two machines with different URLs and the same change time, as after an update
+  from 4.0, wrote over each other at every sync. Both now end up with one.
+- An edit made within a second after a sync had changed the same setting was not
+  recognized as one, and a later sync could undo it. Edits are told from the
+  extension's own writes by their value now. An import can no longer be
+  overwritten by a sync that is under way.
 - The background mirror ran on its old flag alone, which 4.1.0 could leave on
   with another provider, or none, in use. It runs for Browser sync only now, and
   no longer copies the sync document into `storage.local`, where nothing read

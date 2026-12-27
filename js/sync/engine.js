@@ -12,7 +12,8 @@
     var NS = self.TabSetGoSync = self.TabSetGoSync || {};
     var KEYS = NS.doc.SETTINGS_KEYS;
 
-    var applying = {};      // how many of the engine's own writes a key is in right now
+    var applying = {};      // key -> the values the engine itself has just written, as JSON
+    var edited = {};        // key -> time of an edit whose stamp may not be stored yet
     var pushTimer = null;
     var requests = {};      // provider id -> AbortController for what it has under way
     var leaving = {};       // the same, already aborted, while its disconnect runs
@@ -121,7 +122,11 @@
                     settings[k] = items[k];
                 }
             });
-            return NS.doc.build(settings, items.syncStamps || {});
+            var stamps = Object.assign({}, items.syncStamps);
+            Object.keys(edited).forEach(function (k) {
+                stamps[k] = Math.max(stamps[k] || 0, edited[k]);
+            });
+            return NS.doc.build(settings, stamps);
         });
     }
 
@@ -168,12 +173,10 @@
 
     // Everything a run stores about its provider goes through here. A choice
     // cuts the signals first and then waits for its turn in the same queue, so
-    // a run either writes before the choice is stored, or not at all. `applied`
-    // names the synced settings among the items.
-    function store(signal, items, applied) {
+    // a run either writes before the choice is stored, or not at all.
+    function store(signal, items) {
         return oneAtATime(function () {
             signal.throwIfAborted();
-            markApplying(applied || []);
             return chrome.storage.local.set(items);
         });
     }
@@ -214,14 +217,24 @@
         }, 2000);
     }
 
-    function markApplying(keys) {
-        keys.forEach(function (k) { applying[k] = (applying[k] || 0) + 1; });
-        // onChanged dispatch races the flag cleanup; a grace window keeps the
-        // engine's own writes from being stamped as user edits. Counted, so
-        // that the end of one window doesn't end a later one.
+    // The engine tells its own writes from edits by their value, not by the
+    // moment: an edit made right after one is an edit. A value stays on the
+    // list for a while because its change is reported only after the write.
+    function markApplying(items) {
+        var own = KEYS.filter(function (k) { return items[k] !== undefined; }).map(function (k) {
+            var value = JSON.stringify(items[k]);
+            (applying[k] = applying[k] || []).push(value);
+            return { 'key': k, 'value': value };
+        });
         setTimeout(function () {
-            keys.forEach(function (k) { applying[k]--; });
+            own.forEach(function (o) {
+                applying[o.key].splice(applying[o.key].indexOf(o.value), 1);
+            });
         }, 1000);
+    }
+
+    function isOwnWrite(k, change) {
+        return (applying[k] || []).indexOf(JSON.stringify(change.newValue)) !== -1;
     }
 
     function pull(provider, signal, arrived) {
@@ -236,18 +249,24 @@
                 });
             }
             return done.then(function () {
-                return Promise.all([currentDoc(), isFirstExchange()]);
-            }).then(function (both) {
-                signal.throwIfAborted();
-                var m = NS.doc.merge(both[0], remote, both[1], arrived);
-                var applyKeys = Object.keys(m.applyLocal);
-                var toSet = { 'syncStamps': m.stamps, 'syncFirstExchange': false };
-                applyKeys.forEach(function (k) { toSet[k] = m.applyLocal[k]; });
-                return store(signal, toSet, applyKeys).then(function () {
-                    if (m.pushNeeded) {
-                        schedulePush();
-                    }
+                // Read, merge and write in one turn of the queue. An edit's
+                // stamp and an import take their turns there too, so that none
+                // writes over what another has stored in between.
+                return oneAtATime(function () {
+                    return Promise.all([currentDoc(), isFirstExchange()]).then(function (both) {
+                        signal.throwIfAborted();
+                        var m = NS.doc.merge(both[0], remote, both[1], arrived);
+                        markApplying(m.applyLocal);
+                        return chrome.storage.local.set(Object.assign({}, m.applyLocal, {
+                            'syncStamps': m.stamps,
+                            'syncFirstExchange': false
+                        })).then(function () { return m.pushNeeded; });
+                    });
                 });
+            }).then(function (pushNeeded) {
+                if (pushNeeded) {
+                    schedulePush();
+                }
             });
         });
     }
@@ -286,22 +305,22 @@
             });
             return chrome.storage.local.set(given);
         }
-        return chrome.storage.local.get(['syncStamps']).then(function (items) {
-            var stamps = items.syncStamps || {};
-            var now = Date.now();
-            var toSet = {};
-            KEYS.forEach(function (k) {
-                if (doc.settings[k] !== undefined) {
-                    toSet[k] = doc.settings[k];
-                    stamps[k] = now;
-                }
+        return oneAtATime(function () {
+            return chrome.storage.local.get(['syncStamps']).then(function (items) {
+                var stamps = items.syncStamps || {};
+                var now = Date.now();
+                var toSet = {};
+                KEYS.forEach(function (k) {
+                    if (doc.settings[k] !== undefined) {
+                        toSet[k] = doc.settings[k];
+                        stamps[k] = now;
+                    }
+                });
+                markApplying(toSet);
+                toSet.syncStamps = stamps;
+                return chrome.storage.local.set(toSet);
             });
-            toSet.syncStamps = stamps;
-            markApplying(Object.keys(toSet));
-            return chrome.storage.local.set(toSet).then(function () {
-                schedulePush();
-            });
-        });
+        }).then(schedulePush);
     }
 
     function setProvider(id) {
@@ -449,16 +468,31 @@
         }
         var imported = (changes.syncImported && changes.syncImported.newValue) || { 'keys': [] };
         var touched = KEYS.filter(function (k) {
-            return (changes[k] && !applying[k]) || imported.keys.indexOf(k) !== -1;
+            return (changes[k] && !isOwnWrite(k, changes[k])) || imported.keys.indexOf(k) !== -1;
         });
         if (!touched.length) {
             return;
         }
-        chrome.storage.local.get(['syncStamps']).then(function (items) {
-            var stamps = items.syncStamps || {};
-            var now = Date.now();
-            touched.forEach(function (k) { stamps[k] = now; });
-            return chrome.storage.local.set({ 'syncStamps': stamps });
+        // From here on the edit counts as made now, also for a pull or push whose
+        // turn comes before the stamp is stored.
+        var now = Date.now();
+        touched.forEach(function (k) { edited[k] = now; });
+        oneAtATime(function () {
+            return chrome.storage.local.get(['syncStamps']).then(function (items) {
+                var stamps = items.syncStamps || {};
+                touched.forEach(function (k) { stamps[k] = now; });
+                return chrome.storage.local.set({ 'syncStamps': stamps });
+            });
+        }).then(function () {
+            touched.forEach(function (k) {
+                if (edited[k] === now) {
+                    delete edited[k];
+                }
+            });
+        }, function () {
+            // The stamp could not be stored. Then `edited` is all that knows of
+            // the edit, so the entry stays: the next push sends it and the next
+            // merge stores it. It can only raise a time, never lower a later one.
         }).then(schedulePush);
     });
 

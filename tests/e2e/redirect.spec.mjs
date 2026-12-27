@@ -1472,6 +1472,186 @@ record('S27b the mirror runs only while Browser sync is the provider, or on a ma
     mirroredFor.browser === OTHER && mirroredFor['just updated from 4.0'] === OTHER, JSON.stringify(mirroredFor));
 await setState(ops, { local: { url: TARGET, syncProvider: 'off' } });
 
+// --- Scenario 28: equal change times, and edits that no pull may undo
+let sharedFile = null;
+const sharedPuts = []; // the documents written, in order
+const sharedDav = createServer((req, res) => {
+  const chunks = [];
+  req.on('data', (c) => chunks.push(c));
+  req.on('end', () => {
+    if (req.method === 'PUT') { sharedFile = Buffer.concat(chunks).toString('utf8'); sharedPuts.push(sharedFile); res.statusCode = 201; res.end(); }
+    else { res.statusCode = sharedFile === null ? 404 : 200; res.end(sharedFile || ''); }
+  });
+});
+await new Promise((r) => sharedDav.listen(0, '127.0.0.1', r));
+const sharedConfig = { baseUrl: `http://127.0.0.1:${sharedDav.address().port}/sync`, username: 'u', appPassword: 'p' };
+const sharedUrl = () => JSON.parse(sharedFile).settings.url;
+
+// One turn of a machine that shares the file: its stored address and time are
+// put in place, it pulls once, a push armed by that goes out, and what it then
+// has is what it comes back with the next time.
+async function machineTurn(machine, first = false) {
+  await beforeConnect(machine.url, machine.at);
+  sharedPuts.length = 0;
+  await ops.evaluate((s) => chrome.storage.local.set(s),
+    { webdavConfig: sharedConfig, syncProvider: 'webdav', syncFirstExchange: first });
+  await ops.evaluate(() => chrome.runtime.sendMessage({ type: 'tabsetgo-sync-now' }));
+  await quiet();
+  const local = await localState(ops);
+  machine.url = local.url;
+  machine.at = local.syncStamps.url;
+  return sharedPuts.length;
+}
+async function twoMachines(at) {
+  const one = { url: HERE, at };
+  const two = { url: OTHER, at };
+  sharedFile = JSON.stringify(remoteDoc(HERE, at)); // as the first one has pushed it
+  for (const machine of [two, one, two, one]) await machineTurn(machine);
+  const met = one.url === two.url && sharedUrl() === one.url;
+  const later = [];
+  for (const machine of [two, one]) later.push(await machineTurn(machine));
+  return { met, one: one.url, two: two.url, file: sharedUrl(), pushesAfter: later.join() };
+}
+const metAtZero = await twoMachines(0);
+record('S28a two machines whose times are both 0 end up with one address and stop pushing',
+  metAtZero.met && metAtZero.pushesAfter === '0,0', JSON.stringify(metAtZero));
+const metAtFive = await twoMachines(5000);
+record('S28b two machines with the same time, not 0, end up with one address and stop pushing',
+  metAtFive.met && metAtFive.pushesAfter === '0,0', JSON.stringify(metAtFive));
+
+const newcomer = { url: HERE, at: 0 };
+sharedFile = JSON.stringify(remoteDoc(OTHER, 0));
+await machineTurn(newcomer, true);
+record('S28c with equal times the first exchange keeps the address of this machine',
+  newcomer.url === HERE && sharedUrl() === HERE, `local.url=${JSON.stringify(newcomer.url)} file=${JSON.stringify(sharedUrl())}`);
+
+// Browser sync with nothing but the plain keys of a 4.0 machine in the account.
+await beforeConnect(HERE, 0);
+await ops.evaluate((sync) => chrome.storage.sync.set(sync), { url: OTHER, syncOptions: true });
+await ops.evaluate(() => chrome.storage.local.set({ syncProvider: 'browser', syncOptions: true, syncFirstExchange: false }));
+await ops.evaluate(() => chrome.runtime.sendMessage({ type: 'tabsetgo-sync-now' }));
+await waitFor('the plain keys to be answered or taken', async () =>
+  (await syncDocUrl()) !== undefined || (await localState(ops)).url === OTHER);
+await quiet();
+store = await readStorage(ops);
+record('S28d plain keys without times do not replace the address here, and their mark is kept nowhere',
+  store.local.url === HERE && store.sync.syncDoc?.settings?.url === HERE &&
+    !JSON.stringify(store.local).includes('plain') && !JSON.stringify(store.sync).includes('plain'),
+  `local.url=${JSON.stringify(store.local.url)} account=${JSON.stringify(store.sync.syncDoc?.settings?.url)}`);
+
+// An edit made right after a pull has written the same key. The pull and the
+// edit go out from one place, so the edit follows it at once.
+const EDITED = 'https://edited.example/';
+async function editAfterPull(hereAt, thereAt) {
+  await beforeConnect(HERE, hereAt);
+  sharedFile = JSON.stringify(remoteDoc(OTHER, thereAt));
+  await ops.evaluate((s) => chrome.storage.local.set(s),
+    { webdavConfig: sharedConfig, syncProvider: 'webdav', syncFirstExchange: false });
+  const took = await ops.evaluate(async (edited) => {
+    await chrome.runtime.sendMessage({ type: 'tabsetgo-sync-now' });
+    const { url } = await chrome.storage.local.get('url');
+    await chrome.storage.local.set({ url: edited });
+    return url;
+  }, EDITED);
+  for (let i = 0; i < 2; i++) await ops.evaluate(() => chrome.runtime.sendMessage({ type: 'tabsetgo-sync-now' }));
+  await quiet();
+  const local = await localState(ops);
+  return { took, url: local.url, stamped: local.syncStamps.url > Math.max(hereAt, thereAt), file: sharedUrl() };
+}
+const editKept = (e) => e.took === OTHER && e.url === EDITED && e.stamped && e.file === EDITED;
+const editAtZero = await editAfterPull(0, 0);
+record('S28e an edit right after a pull survives the next ones and reaches the file (both times 0)', editKept(editAtZero), JSON.stringify(editAtZero));
+const editLater = await editAfterPull(1000, 5000);
+record('S28f an edit right after a pull survives the next ones and reaches the file (a newer time there)', editKept(editLater), JSON.stringify(editLater));
+
+// The same after a change that Browser sync has brought: then the other machine
+// changes its theme only, so the address and time just replaced arrive again.
+await browserSyncOn(HERE, 1000);
+await ops.evaluate(() => {
+  window.__edit = new Promise((resolve) => {
+    chrome.storage.onChanged.addListener(function listener(c, ns) {
+      if (ns !== 'local' || !c.url) return;
+      chrome.storage.onChanged.removeListener(listener);
+      chrome.storage.local.set({ url: 'https://edited.example/' }).then(() => resolve(c.url.newValue));
+    });
+  });
+});
+await arrives(OTHER, 5000);
+const tookFirst = await ops.evaluate(() => window.__edit);
+await ops.evaluate((sync) => chrome.storage.sync.set(sync), {
+  url: OTHER, theme: 'dark', syncOptions: true,
+  syncDoc: { version: 1, updatedAt: 6000, settings: { url: OTHER, theme: 'dark' }, stamps: { url: 5000, theme: 6000 } },
+});
+await waitFor('the theme of the second change to be taken', async () => (await localState(ops)).theme === 'dark');
+await quiet();
+store = await readStorage(ops);
+record('S28g an edit right after an arriving change survives the next one and reaches the account',
+  tookFirst === OTHER && store.local.url === EDITED && store.sync.syncDoc.settings.url === EDITED,
+  `took=${JSON.stringify(tookFirst)} local.url=${JSON.stringify(store.local.url)} account=${JSON.stringify(store.sync.syncDoc.settings.url)}`);
+
+// An import while a pull has read the settings but not yet written: the pull is
+// held there, and let go once an import that does not wait would be done.
+await beforeConnect(HERE, 1000);
+sharedFile = JSON.stringify(remoteDoc(OTHER, 5000));
+await ops.evaluate((s) => chrome.storage.local.set(s),
+  { webdavConfig: sharedConfig, syncProvider: 'webdav', syncFirstExchange: false });
+await worker().evaluate(() => {
+  const area = chrome.storage.local;
+  const real = area.get;
+  self.__reading = new Promise((reading) => {
+    area.get = function (keys, ...rest) {
+      const answer = real.call(area, keys, ...rest);
+      if (!Array.isArray(keys) || !keys.includes('url') || !keys.includes('syncStamps')) return answer;
+      area.get = real;
+      return answer.then((items) => { reading(true); return new Promise((go) => { self.__goOn = () => go(items); }); });
+    };
+  });
+});
+await send('__pull', { type: 'tabsetgo-sync-now' });
+await worker().evaluate(() => self.__reading);
+await send('__import', { type: 'tabsetgo-sync-import', doc: { version: 1, updatedAt: 1, settings: { url: EDITED }, stamps: { url: 1 } } });
+await worker().evaluate(async () => { for (let i = 0; i < 6; i++) await chrome.storage.local.get(null); });
+await worker().evaluate(() => self.__goOn());
+await replyTo('__pull');
+await replyTo('__import');
+await quiet();
+const afterImport = await localState(ops);
+record('S28h an import during a pull is not overwritten by it and reaches the file',
+  afterImport.url === EDITED && sharedUrl() === EDITED, `local.url=${JSON.stringify(afterImport.url)} file=${JSON.stringify(sharedUrl())}`);
+
+// Storing an edit's change time fails once. The edit is still sent with a new
+// time, and what the engine remembers of it does not outweigh a later change.
+await beforeConnect(HERE, 1000);
+sharedFile = JSON.stringify(remoteDoc(HERE, 1000));
+await ops.evaluate((s) => chrome.storage.local.set(s),
+  { webdavConfig: sharedConfig, syncProvider: 'webdav', syncFirstExchange: false });
+await worker().evaluate(() => {
+  const area = chrome.storage.local;
+  const real = area.set;
+  self.__failed = false;
+  area.set = function (items, ...rest) {
+    if (Object.keys(items).join() !== 'syncStamps') return real.call(area, items, ...rest);
+    area.set = real;
+    self.__failed = true;
+    return Promise.reject(new Error('the disk is full'));
+  };
+});
+await ops.evaluate((url) => chrome.storage.local.set({ url }), EDITED);
+await quiet();
+await quiet();
+const sentAnyway = { url: sharedUrl(), newer: JSON.parse(sharedFile).stamps.url > 1000 };
+sharedFile = JSON.stringify(remoteDoc(OTHER, 9999999999999));
+await ops.evaluate(() => chrome.runtime.sendMessage({ type: 'tabsetgo-sync-now' }));
+await quiet();
+const afterLater = await localState(ops);
+record("S28i an edit whose change time could not be stored is sent all the same, and holds back no later change",
+  (await worker().evaluate(() => self.__failed)) && sentAnyway.url === EDITED && sentAnyway.newer &&
+    afterLater.url === OTHER && afterLater.syncStamps.url === 9999999999999 && sharedUrl() === OTHER,
+  `sent=${JSON.stringify(sentAnyway)} after a later change=${JSON.stringify(afterLater.url)} stamp=${afterLater.syncStamps.url}`);
+await worker().evaluate(() => { Object.assign(self.TabSetGoSync.providers.get('browser'), self.__real); });
+await setState(ops, { local: { url: TARGET, syncProvider: 'off' } });
+sharedDav.close();
+
 // --- Scenario 20: the WebDAV password and the cloud tokens are stored encrypted
 const SECRETS = ['dav-secret-1', 'dav-secret-2', 'access-secret-1', 'refresh-secret-1', 'access-secret-2', 'other-secret-1'];
 const vaultSeen = []; // { method, auth, body } in order of arrival
