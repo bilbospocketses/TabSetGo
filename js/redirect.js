@@ -38,8 +38,28 @@
         }
     }
 
+    // The try below doesn't reach into an answer that comes later. An error of
+    // Angular's own start is not ours to answer with another start.
+    function orAppsPage(work) {
+        return function (answer) {
+            try {
+                work(answer);
+            } catch (e) {
+                if (started) {
+                    throw e;
+                }
+                console.error(e);
+                showAppsPage();
+            }
+        };
+    }
+
     try {
-        chrome.storage.local.get(["url", "tab.selected", "always-tab-update"], function (items) {
+        chrome.storage.local.get(["url", "tab.selected", "always-tab-update"], orAppsPage(function (items) {
+            if (chrome.runtime.lastError || !items) {
+                return showAppsPage();
+            }
+
             if (items.url) {
                 return redirect(items.url, items);
             }
@@ -55,7 +75,7 @@
             // Chrome doesn't fire onChanged for same-value writes, so the
             // background mirror can never repair this state on its own. Fall
             // back to sync and heal local so the next tab takes the fast path. (#235)
-            chrome.storage.sync.get(["url", "always-tab-update"], function (synced) {
+            chrome.storage.sync.get(["url", "always-tab-update"], orAppsPage(function (synced) {
                 if (chrome.runtime.lastError || !synced || !synced.url) {
                     return showAppsPage();
                 }
@@ -65,8 +85,8 @@
                 }
                 chrome.storage.local.set(repaired);
                 redirect(synced.url, angular.extend({}, items, repaired));
-            });
-        });
+            }));
+        }));
     } catch(e){
         // If anything goes wrong with the redirection logic, fail to custom apps page.
         console.error(e);

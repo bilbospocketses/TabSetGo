@@ -1790,6 +1790,60 @@ const filledFirst = await appsPageWhen('first', { url: 'https://example.com/', '
 record('S24d a filled address is followed at once, without waiting for the page',
   filledFirst.redirectAt === 'loading' && filledFirst.starts === 0, JSON.stringify(filledFirst));
 
+// --- Scenario 26: an answer that comes after the page has loaded, and is no
+// answer. tabs.get of a tab that isn't there calls back with
+// chrome.runtime.lastError set, which is what a failed read looks like.
+async function appsPageAfter(kind) {
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  await page.addInitScript((kind) => {
+    const local = chrome.storage.local.get.bind(chrome.storage.local);
+    const fails = (cb) => chrome.tabs.get(2147483646, () => { cb(undefined); window.__done = true; });
+    const says = (cb, items) => { try { cb(items); } finally { window.__done = true; } };
+    const loaded = (work) => addEventListener('load', () => setTimeout(work, 0));
+    chrome.storage.local.get = (keys, cb) => {
+      if (!Array.isArray(keys) || !keys.includes('tab.selected')) return local(keys, cb);
+      if (kind === 'local fails') return loaded(() => fails(cb));
+      if (kind === 'local bad') return loaded(() => says(cb, { url: 5 })); // no text: following it throws
+      if (kind === 'start fails') {
+        return loaded(() => {
+          window.__calls = 0;
+          angular.resumeBootstrap = () => { window.__calls++; throw new Error('Angular did not start'); };
+          says(cb, { url: '' });
+        });
+      }
+      return cb({}); // the address is not there: storage.sync is asked
+    };
+    chrome.storage.sync.get = (keys, cb) => loaded(() => (kind === 'sync fails' ? fails(cb) : says(cb, { url: 5 })));
+    const getAll = chrome.permissions.getAll.bind(chrome.permissions);
+    window.__starts = 0;
+    chrome.permissions.getAll = (cb) => { window.__starts++; return getAll(cb); };
+  }, kind);
+  await page.goto(appsPage);
+  await waitFor(`the late answer (${kind})`, () => page.evaluate(() => window.__done === true));
+  const seen = await page.evaluate(() => ({
+    rendered: !document.querySelector('[ng-cloak]'), starts: window.__starts, calls: window.__calls,
+  }));
+  await page.close();
+  return { ...seen, errors };
+}
+const once26 = (s) => s.rendered && s.starts === 1;
+const localFails = await appsPageAfter('local fails');
+record('S26a a late error of storage.local ends on the Apps page', once26(localFails) && localFails.errors.length === 0, JSON.stringify(localFails));
+const localBad = await appsPageAfter('local bad');
+record("S26b an error in handling storage.local's answer ends on the Apps page and shows on the console",
+  once26(localBad) && localBad.errors.length === 1, JSON.stringify(localBad));
+const syncBad = await appsPageAfter('sync bad');
+record("S26c an error in handling storage.sync's answer ends on the Apps page and shows on the console",
+  once26(syncBad) && syncBad.errors.length === 1, JSON.stringify(syncBad));
+const syncFails = await appsPageAfter('sync fails');
+record('S26d a late error of storage.sync ends on the Apps page, as before', once26(syncFails), JSON.stringify(syncFails));
+const startFails = await appsPageAfter('start fails');
+record("S26e an error in Angular's own start is not hidden and starts nothing twice",
+  startFails.calls === 1 && startFails.errors.length === 1 && startFails.errors[0].includes('Angular did not start'), JSON.stringify(startFails));
+
 // --- Scenario 16: the welcome page asks for nothing that isn't there
 const welcome = await context.newPage();
 await welcome.goto(`chrome-extension://${extId}/welcome.html`);
