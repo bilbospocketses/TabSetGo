@@ -28,7 +28,11 @@
     // wins over an empty one, whichever side has it and whatever the stamps
     // say: an empty one may be no more than "never set here", and taking it
     // would wipe the address on every machine.
-    function merge(local, remote, first) {
+    //
+    // `arrived` is a document another machine has just sent through Browser
+    // sync. There a tie takes the remote value: if each side kept its own, the
+    // two would answer each other without end.
+    function merge(local, remote, first, arrived) {
         var applyLocal = {};
         var stamps = {};
         var pushNeeded = false;
@@ -54,6 +58,7 @@
 
             var takeRemote =
                 (rv !== undefined && rs > ls) ||
+                (rv !== undefined && arrived && rs === ls) ||
                 (rv !== undefined && lv === undefined);
 
             if (takeRemote) {

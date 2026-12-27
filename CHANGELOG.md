@@ -99,6 +99,10 @@ Historical release notes prior to this file live in [changes.txt](changes.txt).
   sync had ever been on, because the flag there is never cleared. That
   replaced the redirect URL with an old one and turned the background mirror
   on again. Only a fresh install restores from `storage.sync` now.
+- With Browser sync on, a change from another machine was copied as it came, so
+  an older URL could replace a newer one here. Its change times are compared
+  now, as with every other provider. Changes from a 4.0 machine, which carry
+  no times, are copied as before.
 - Choosing Off or another provider ends what is still under way with the old
   one, a Connect included. Before, a slow answer could still change the
   settings, or start an upload, after sync was turned off.

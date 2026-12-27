@@ -7,7 +7,7 @@
     var NS = self.TabSetGoSync = self.TabSetGoSync || {};
     var KEYS = NS.doc.SETTINGS_KEYS;
 
-    var applying = {};      // keys the engine itself is writing right now
+    var applying = {};      // how many of the engine's own writes a key is in right now
     var pushTimer = null;
     var requests = {};      // provider id -> AbortController for what it has under way
     var leaving = {};       // the same, already aborted, while its disconnect runs
@@ -190,15 +190,16 @@
     }
 
     function markApplying(keys) {
-        keys.forEach(function (k) { applying[k] = true; });
+        keys.forEach(function (k) { applying[k] = (applying[k] || 0) + 1; });
         // onChanged dispatch races the flag cleanup; a grace window keeps the
-        // engine's own writes from being stamped as user edits.
+        // engine's own writes from being stamped as user edits. Counted, so
+        // that the end of one window doesn't end a later one.
         setTimeout(function () {
-            keys.forEach(function (k) { delete applying[k]; });
+            keys.forEach(function (k) { applying[k]--; });
         }, 1000);
     }
 
-    function pull(provider, signal) {
+    function pull(provider, signal, arrived) {
         return provider.pull(signal).then(function (remote) {
             var done = store(signal, { 'syncLastPull': Date.now(), 'syncLastError': null });
             if (!remote) {
@@ -213,7 +214,7 @@
                 return Promise.all([currentDoc(), isFirstExchange()]);
             }).then(function (both) {
                 signal.throwIfAborted();
-                var m = NS.doc.merge(both[0], remote, both[1]);
+                var m = NS.doc.merge(both[0], remote, both[1], arrived);
                 var applyKeys = Object.keys(m.applyLocal);
                 var toSet = { 'syncStamps': m.stamps, 'syncFirstExchange': false };
                 applyKeys.forEach(function (k) { toSet[k] = m.applyLocal[k]; });
@@ -227,7 +228,24 @@
     }
 
     function pullNow() {
-        return withActiveProvider(pull);
+        return withActiveProvider(function (provider, signal) {
+            return pull(provider, signal);
+        });
+    }
+
+    // storage.sync has got a new sync document. Our own push shows up here too;
+    // the merge then finds nothing to take and nothing to push. In a private
+    // window the worker of the normal windows does this: it hears the same
+    // change, and would take what this one writes for an edit by the person.
+    function pullArrived() {
+        if (NS.secrets.inPrivateWindow()) {
+            return Promise.resolve();
+        }
+        return withActiveProvider(function (provider, signal) {
+            if (provider.id === 'browser') {
+                return pull(provider, signal, true);
+            }
+        });
     }
 
     // Import deliberately wins everywhere: imported keys get stamp = now.
@@ -470,6 +488,7 @@
             return ensureMigrated().then(pullNow);
         },
         'pullNow': pullNow,
+        'pullArrived': pullArrived,
         'pushNow': pushNow,
         'importDoc': importDoc,
         'setProvider': setProvider,

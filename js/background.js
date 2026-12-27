@@ -154,9 +154,17 @@ chrome.storage.onChanged.addListener(function (changes, namespace) {
         var syncEnabled = items.syncOptions === true || items.syncOptions === "true";
         if (!syncEnabled || namespace !== "sync") return;
 
+        // A machine with 4.1 or later sends a document with the change times of
+        // its settings. Then the engine decides which are newer; copied as they
+        // are, an older address would replace a newer one. A 4.0 machine sends
+        // only the plain keys, which are copied as ever.
+        var doc = changes.syncDoc && changes.syncDoc.newValue;
+        var hasTimes = !!doc && doc.version === 1;
+
         var saveObj = {};
         for (var key in changes) {
-            if (changes.hasOwnProperty(key)) {
+            if (changes.hasOwnProperty(key) &&
+                !(hasTimes && self.TabSetGoSync.doc.SETTINGS_KEYS.indexOf(key) !== -1)) {
                 var change = changes[key];
                 log('background.js: "%s|%s" changed. "%s" -> "%s"',
                     namespace,
@@ -170,6 +178,9 @@ chrome.storage.onChanged.addListener(function (changes, namespace) {
         if(Object.keys(saveObj).length > 0) {
             log("Saving sync values locally");
             save(saveObj, "local");
+        }
+        if (hasTimes) {
+            self.TabSetGoSync.engine.pullArrived();
         }
     });
 });

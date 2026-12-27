@@ -1318,6 +1318,119 @@ record('S21h of two Connects the later one counts',
 await setState(ops, { local: { url: TARGET, syncProvider: 'off' } });
 lateDav.close();
 
+// --- Scenario 22: Browser sync is on and another machine's change arrives. With
+// a sync document the change times decide; a machine with 4.0 sends none.
+// The worker counts what the browser provider is asked for, and `quiet` waits
+// until a push armed by now would have had its turn: a timer set after the
+// engine's, with the same delay, then the storage calls such a push makes.
+const quiet = () => worker().evaluate(async () => {
+  const settle = async () => { for (let i = 0; i < 4; i++) await chrome.storage.local.get(null); };
+  await settle();
+  await new Promise((r) => setTimeout(r, 2000));
+  await settle();
+  return { pulls: self.__pulls, pushes: self.__pushes };
+});
+const HERE = 'https://here.example/';
+async function browserSyncOn(url, at) {
+  await setState(ops, { local: { url, syncProvider: 'off' } });
+  await drainEngine({ empty: false });
+  await ops.evaluate((sync) => chrome.storage.sync.set(sync), { url, syncOptions: true, syncDoc: remoteDoc(url, at) });
+  await ops.evaluate((at) => chrome.storage.local.set({ syncProvider: 'browser', syncOptions: true, syncStamps: { url: at } }), at);
+  await quiet();
+  await worker().evaluate(() => {
+    const browser = self.TabSetGoSync.providers.get('browser');
+    self.__real = self.__real || { pull: browser.pull, push: browser.push };
+    self.__pulls = 0;
+    self.__pushes = 0;
+    browser.pull = (...a) => { self.__pulls++; return self.__real.pull(...a); };
+    browser.push = (...a) => { self.__pushes++; return self.__real.push(...a); };
+  });
+}
+// What another machine's push looks like when the browser brings it.
+const arrives = (url, at) => ops.evaluate((sync) => chrome.storage.sync.set(sync), { url, syncOptions: true, syncDoc: remoteDoc(url, at) });
+const syncDocUrl = async () => (await readStorage(ops)).sync.syncDoc?.settings?.url;
+
+await browserSyncOn(HERE, 5000);
+await arrives(OTHER, 1000);
+await waitFor('the older document to be answered or taken', async () =>
+  (await syncDocUrl()) === HERE || (await localState(ops)).url === OTHER);
+store = await readStorage(ops);
+record('S22a an older address from another machine does not replace the newer one here',
+  store.local.url === HERE && store.local.syncStamps.url === 5000 && store.sync.syncDoc.settings.url === HERE,
+  `local.url=${JSON.stringify(store.local.url)} stamp=${store.local.syncStamps.url} account=${JSON.stringify(store.sync.syncDoc.settings.url)}`);
+
+await browserSyncOn(HERE, 5000);
+await arrives(OTHER, 9000);
+await waitFor('the newer document to be taken', async () => (await localState(ops)).url === OTHER);
+let counts = await quiet();
+store = await readStorage(ops);
+record('S22b a newer one is taken with its own change time, not stamped as an edit made here',
+  store.local.url === OTHER && store.local.syncStamps.url === 9000 && counts.pushes === 0,
+  `local.url=${JSON.stringify(store.local.url)} stamp=${store.local.syncStamps.url} pushes=${counts.pushes}`);
+
+await browserSyncOn(HERE, 5000);
+await ops.evaluate((url) => chrome.storage.sync.set({ url }), OTHER);
+await waitFor('the plain key to be mirrored', async () => (await localState(ops)).url === OTHER);
+store = await readStorage(ops);
+record('S22c the plain keys of a 4.0 machine are taken as before',
+  store.local.url === OTHER, `local.url=${JSON.stringify(store.local.url)}`);
+await waitFor('the push that follows it, as before', async () => (await syncDocUrl()) === OTHER);
+
+// An edit here is pushed, and that push comes back as a change of storage.sync.
+await browserSyncOn(HERE, 5000);
+await ops.evaluate((url) => chrome.storage.local.set({ url }), FILLED);
+await waitFor('the edit to reach storage.sync', async () => (await syncDocUrl()) === FILLED);
+const stampOfEdit = (await localState(ops)).syncStamps.url;
+await quiet();
+counts = await quiet();
+store = await readStorage(ops);
+record("S22d the engine's own push does not come back as an edit, and does not go round",
+  counts.pushes === 1 && store.local.url === FILLED && store.local.syncStamps.url === stampOfEdit,
+  `pushes=${counts.pushes} pulls=${counts.pulls} stamp kept=${store.local.syncStamps.url === stampOfEdit}`);
+
+// Two machines with the same change time and different addresses would answer
+// each other for ever if each kept its own.
+await browserSyncOn(HERE, 0);
+await arrives(OTHER, 0);
+await waitFor('the address with the same change time to be settled', async () => (await localState(ops)).url === OTHER ||
+  (await syncDocUrl()) === HERE);
+counts = await quiet();
+store = await readStorage(ops);
+record('S22e with equal change times the address that arrives is taken and not answered',
+  store.local.url === OTHER && counts.pushes === 0 && store.sync.syncDoc.settings.url === OTHER,
+  `local.url=${JSON.stringify(store.local.url)} account=${JSON.stringify(store.sync.syncDoc.settings.url)} pushes=${counts.pushes}`);
+
+// storage.sync changes while it is not the active provider.
+async function arrivesUnasked(syncProvider) {
+  await setState(ops, { local: { url: HERE, syncProvider } });
+  await drainEngine({ empty: false });
+  await ops.evaluate((p) => chrome.storage.local.set({ syncProvider: p }), syncProvider);
+  await arrives(OTHER, 9999999999999);
+  await quiet();
+  return localState(ops);
+}
+const withOff = await arrivesUnasked('off');
+const withOther = await arrivesUnasked('webdav');
+await ops.evaluate(() => chrome.storage.sync.remove(['syncDoc', 'url']));
+await quiet();
+const afterRemoval = await localState(ops);
+record('S22f while Browser sync is not the one that is on, its changes do nothing here',
+  [withOff, withOther, afterRemoval].every((l) => l.url === HERE && !l.syncLastPull && !l.syncLastError),
+  `off=${JSON.stringify(withOff.url)} webdav=${JSON.stringify(withOther.url)} after a removal=${JSON.stringify(afterRemoval.url)}`);
+
+// The document taken out of storage.sync, with Browser sync on: nothing arrives.
+await browserSyncOn(HERE, 5000);
+await ops.evaluate(() => chrome.storage.sync.remove(['syncDoc', 'url']));
+counts = await quiet();
+store = await readStorage(ops);
+record('S22g a removed document is no change to take: the address here stays',
+  store.local.url === HERE && counts.pulls === 0 && counts.pushes === 0,
+  `local.url=${JSON.stringify(store.local.url)} pulls=${counts.pulls} pushes=${counts.pushes}`);
+await worker().evaluate(() => {
+  Object.assign(self.TabSetGoSync.providers.get('browser'), self.__real);
+});
+await setState(ops, { local: { url: TARGET, syncProvider: 'off' } });
+
 // --- Scenario 20: the WebDAV password and the cloud tokens are stored encrypted
 const SECRETS = ['dav-secret-1', 'dav-secret-2', 'access-secret-1', 'refresh-secret-1', 'access-secret-2', 'other-secret-1'];
 const vaultSeen = []; // { method, auth, body } in order of arrival
