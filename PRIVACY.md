@@ -44,8 +44,9 @@ time after that. If that worries you, replace the app password at your server.
 
 **Disconnect** on the options page removes a provider's sign-in, server
 details, or folder reference from this browser. Switching to another provider
-or turning sync off does not remove them. Sync is set up, and disconnected, in
-a normal window only, not in a private one.
+or turning sync off does not remove them. Sync is set up, disconnected, and run
+in normal windows only, not in a private one. A setting you change in a private
+window is still sent, by the part that serves the normal windows.
 
 ## What sync sends, to whom, and when
 
