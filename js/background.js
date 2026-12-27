@@ -36,6 +36,7 @@ function init() {
 // Pre-storage-API versions persisted syncOptions as a string; normalize so
 // the strict boolean checks behave. Idempotent, runs at every worker start.
 async function normalizeLegacyOptions() {
+    if (self.TabSetGoSync.secrets.inPrivateWindow()) return; // the normal worker's to write
     var items = await chrome.storage.local.get('syncOptions');
     if (typeof items.syncOptions === 'string') {
         await chrome.storage.local.set({ 'syncOptions': items.syncOptions === 'true' });
@@ -147,6 +148,9 @@ chrome.runtime.onInstalled.addListener(function (details) {
 });
 
 chrome.storage.onChanged.addListener(function (changes, namespace) {
+    // With a private window open, the worker of the normal windows does this;
+    // it hears the same change.
+    if (self.TabSetGoSync.secrets.inPrivateWindow()) return;
     retrieve("syncOptions", "local", function (items) {
         // sync is opt-in: mirror incoming sync changes only when enabled.
         // (The old loose-equality check let boolean false through, so other

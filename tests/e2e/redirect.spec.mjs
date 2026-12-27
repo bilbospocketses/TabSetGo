@@ -1326,6 +1326,7 @@ lateDav.close();
 const quiet = () => worker().evaluate(async () => {
   const settle = async () => { for (let i = 0; i < 4; i++) await chrome.storage.local.get(null); };
   await settle();
+  // timing: allow -- absence window; armed after the engine's own 2 s push timer with the same delay, so a push armed by now has fired first
   await new Promise((r) => setTimeout(r, 2000));
   await settle();
   return { pulls: self.__pulls, pushes: self.__pushes };
@@ -2033,6 +2034,99 @@ record('S23b the worker of a private window refuses to choose, connect or discon
   Object.values(refusals).every((r) => r.ok === false && r.error === NORMAL_WINDOW) &&
     setUp(state) === setUp(beforePrivate) && state.local.syncProvider === 'webdav' && !!state.local.webdavConfig,
   `${JSON.stringify(refusals)} unchanged=${setUp(state) === setUp(beforePrivate)}`);
+
+// S25: a private window has a worker of its own beside the normal one, and both
+// hear every change of the shared storage. Only the normal one may stamp, pull
+// and push. `answered` waits until the private worker is through with the
+// changes it has heard so far: it handles them in turn with its messages, and
+// what a change sets off there is two storage calls deep.
+const byPrivate = await openOptions(true);
+const askPrivate = (msg) => byPrivate.evaluate((msg) => chrome.runtime.sendMessage(msg), msg);
+const answered = async () => { for (let i = 0; i < 3; i++) await askPrivate({ type: 'tabsetgo-sync-status' }); };
+// Both workers stopped, as the browser does with idle ones.
+async function stopWorkers() {
+  const targets = async () => (await cdp.send('Target.getTargets')).targetInfos
+    .filter((i) => i.type === 'service_worker' && i.url.includes(copyId));
+  for (const target of await targets()) await cdp.send('Target.closeTarget', { targetId: target.targetId });
+  await waitFor('both workers to stop', async () => (await targets()).length === 0);
+}
+const inFile = () => JSON.parse(remoteFile);
+const FAR = 9999999990000;
+
+remoteFile = JSON.stringify(remoteDoc('https://remote.example/', FAR));
+await inExtension(copyId, () => chrome.runtime.sendMessage({ type: 'tabsetgo-sync-now' }));
+await answered();
+state = await stored(copyId);
+record('S25a what the normal worker pulls keeps its change time while a private window is open',
+  state.local.url === 'https://remote.example/' && state.local.syncStamps.url === FAR,
+  `local.url=${JSON.stringify(state.local.url)} stamp=${state.local.syncStamps.url}`);
+
+// Changed in the private options page, with both workers asleep.
+await inExtension(copyId, () => chrome.storage.local.set({ syncStamps: { url: 1000 } }));
+remoteFile = JSON.stringify(remoteDoc('https://remote.example/', 1000));
+await byPrivate.evaluate(() => {
+  window.__stamps = [];
+  chrome.storage.onChanged.addListener((c, ns) => { if (ns === 'local' && c.syncStamps) window.__stamps.push(c.syncStamps.newValue.url); });
+});
+await stopWorkers();
+const editedFrom = Date.now();
+await byPrivate.fill('input[name="url"]', 'https://private-edit.example/');
+await byPrivate.click('button[title="Save"]');
+await waitFor('the address changed in the private window to reach the file', async () => inFile().settings.url === 'https://private-edit.example/');
+await answered();
+state = await stored(copyId);
+const stampsSeen = [...new Set(await byPrivate.evaluate(() => window.__stamps))];
+record('S25b an address changed in a private window is stamped once and sent by the normal worker',
+  state.local.syncStamps.url >= editedFrom && inFile().stamps.url === state.local.syncStamps.url && stampsSeen.length === 1,
+  `stamps written=${stampsSeen.length} in the file=${inFile().stamps.url === state.local.syncStamps.url}`);
+
+// An import there of the very address this machine has: no value changes, but
+// an import wins everywhere, so its time must reach the file all the same. The
+// normal worker is awake: one that starts would sync anyway.
+await inExtension(copyId, () => chrome.runtime.sendMessage({ type: 'tabsetgo-sync-status' }));
+const beforeImport = inFile().stamps.url;
+const imported = await askPrivate({
+  type: 'tabsetgo-sync-import',
+  doc: { version: 1, updatedAt: 1, settings: { url: 'https://private-edit.example/' }, stamps: { url: 1 } },
+});
+await waitFor('the import to reach the file with a new time', async () => inFile().stamps.url > beforeImport);
+state = await stored(copyId);
+record('S25c an import in a private window wins everywhere, also where the value was the same',
+  imported?.ok === true && inFile().stamps.url > beforeImport && inFile().settings.url === 'https://private-edit.example/' &&
+    state.local.syncStamps.url === inFile().stamps.url,
+  `reply=${JSON.stringify(imported)} newer in the file=${inFile().stamps.url > beforeImport}`);
+
+// Browser sync, which a private window could reach: a newer document lies in
+// storage.sync (put there with the mirror off, so that nobody was told).
+await inExtension(copyId, async (sync) => {
+  await chrome.storage.local.set({ syncProvider: 'off', syncOptions: false, syncFirstExchange: false });
+  await chrome.storage.sync.clear();
+  await chrome.storage.sync.set(sync);
+}, { url: 'https://account.example/', syncOptions: true, syncDoc: remoteDoc('https://account.example/', FAR) });
+await answered();
+await inExtension(copyId, () => chrome.storage.local.set({ syncProvider: 'browser', syncOptions: true }));
+const nowThere = await askPrivate({ type: 'tabsetgo-sync-now' });
+await answered();
+const afterPrivate = await stored(copyId);
+await inExtension(copyId, () => chrome.runtime.sendMessage({ type: 'tabsetgo-sync-now' }));
+state = await stored(copyId);
+record('S25d the private worker pulls nothing and does not say it did; the normal one does',
+  nowThere?.ok === false && afterPrivate.local.url === 'https://private-edit.example/' &&
+    state.local.url === 'https://account.example/' && state.local.syncStamps.url === FAR,
+  `reply=${JSON.stringify(nowThere)} after it=${JSON.stringify(afterPrivate.local.url)} after the normal one=${JSON.stringify(state.local.url)}`);
+
+// Just updated from 4.0: only the old flag is there. The private page's status
+// is right, but the stored provider is the normal worker's to write.
+await inExtension(copyId, async () => {
+  await chrome.storage.local.set({ syncOptions: true });
+  await chrome.storage.local.remove('syncProvider');
+});
+const privateStatus = await askPrivate({ type: 'tabsetgo-sync-status' });
+state = await stored(copyId);
+record('S25e the private worker tells the provider right and stores none',
+  privateStatus?.provider === 'browser' && !('syncProvider' in state.local),
+  `status=${privateStatus?.provider} stored=${JSON.stringify(state.local.syncProvider)}`);
+await byPrivate.close();
 
 state = await updateTo('4.1.0.3', {
   sync: { ...LEFTOVER, url: 'https://mine.example/', syncDoc: undefined },

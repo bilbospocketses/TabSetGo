@@ -2,6 +2,11 @@
 // Sync engine. Runs in the MV3 service worker. storage.local stays the
 // source of truth; the active provider is an opt-in roaming backup. The new
 // tab redirect path never touches this code.
+//
+// With a private window open there are two workers on one storage.local. Only
+// the one of the normal windows decides: it hears every change, a private
+// window's too, and is woken for it. The private one stamps, pulls and pushes
+// nothing; either would take the other's writes for edits by the person.
 (function () {
     'use strict';
     var NS = self.TabSetGoSync = self.TabSetGoSync || {};
@@ -12,6 +17,7 @@
     var requests = {};      // provider id -> AbortController for what it has under way
     var leaving = {};       // the same, already aborted, while its disconnect runs
     var choices = 0;        // counts the choices of a provider
+    var isPrivate = NS.secrets.inPrivateWindow;
 
     // Everything a provider sends carries its signal. While a disconnect runs,
     // the signal stays aborted, so nothing can start in between either.
@@ -52,16 +58,32 @@
         return oneAtATime(migrate);
     }
 
+    function isOn(syncOptions) {
+        return syncOptions === true || syncOptions === 'true';
+    }
+
+    // The provider these items mean, also before migrate() has stored it.
+    function providerIn(items) {
+        return items.syncProvider === undefined
+            ? (isOn(items.syncOptions) ? 'browser' : 'off')
+            : items.syncProvider;
+    }
+
     function migrate() {
+        if (isPrivate()) {
+            // its queue is not the normal worker's, so it could write over a
+            // choice that one is just storing
+            return Promise.resolve();
+        }
         return chrome.storage.local.get(['syncProvider', 'syncOptions']).then(function (items) {
             var updates = {};
-            var enabled = items.syncOptions === true || items.syncOptions === 'true';
+            var enabled = isOn(items.syncOptions);
             if (typeof items.syncOptions === 'string') {
                 // pre-storage-API versions persisted the flag as a string
                 updates.syncOptions = enabled;
             }
             if (items.syncProvider === undefined) {
-                updates.syncProvider = enabled ? 'browser' : 'off';
+                updates.syncProvider = providerIn(items);
             } else if (enabled && items.syncProvider !== 'browser') {
                 // 4.1.0 left this behind on a fresh install: the page said
                 // "Off" while the background mirror ran. The page is right.
@@ -113,6 +135,9 @@
     // and records an error. What fails because the person disconnected in the
     // middle of it is no error.
     function withActiveProvider(work) {
+        if (isPrivate()) {
+            return Promise.resolve();
+        }
         var choice = choices;
         return activeProvider().then(function (provider) {
             if (choice !== choices) {
@@ -234,13 +259,8 @@
     }
 
     // storage.sync has got a new sync document. Our own push shows up here too;
-    // the merge then finds nothing to take and nothing to push. In a private
-    // window the worker of the normal windows does this: it hears the same
-    // change, and would take what this one writes for an edit by the person.
+    // the merge then finds nothing to take and nothing to push.
     function pullArrived() {
-        if (NS.secrets.inPrivateWindow()) {
-            return Promise.resolve();
-        }
         return withActiveProvider(function (provider, signal) {
             if (provider.id === 'browser') {
                 return pull(provider, signal, true);
@@ -252,6 +272,19 @@
     function importDoc(doc) {
         if (!doc || doc.version !== 1 || !doc.settings) {
             return Promise.reject(new Error('not a TabSetGo settings file'));
+        }
+        if (isPrivate()) {
+            // Leave the stamps and the push to the normal worker. A value that
+            // is the same as before makes no change it could hear, so it is
+            // told which keys were imported.
+            var given = { 'syncImported': { 'at': Date.now(), 'keys': [] } };
+            KEYS.forEach(function (k) {
+                if (doc.settings[k] !== undefined) {
+                    given[k] = doc.settings[k];
+                    given.syncImported.keys.push(k);
+                }
+            });
+            return chrome.storage.local.set(given);
         }
         return chrome.storage.local.get(['syncStamps']).then(function (items) {
             var stamps = items.syncStamps || {};
@@ -383,12 +416,12 @@
     function status() {
         return ensureMigrated().then(function () {
             return Promise.all([
-                chrome.storage.local.get(['syncProvider', 'syncLastPush', 'syncLastPull', 'syncLastError']),
+                chrome.storage.local.get(['syncProvider', 'syncOptions', 'syncLastPush', 'syncLastPull', 'syncLastError']),
                 storedConnections()
             ]);
         }).then(function (results) {
             var items = results[0];
-            var id = items.syncProvider || 'off';
+            var id = providerIn(items) || 'off';
             var provider = id === 'off' ? null : NS.providers.get(id);
             var base = {
                 'provider': id,
@@ -411,11 +444,12 @@
     }
 
     chrome.storage.onChanged.addListener(function (changes, ns) {
-        if (ns !== 'local') {
+        if (ns !== 'local' || isPrivate()) {
             return;
         }
+        var imported = (changes.syncImported && changes.syncImported.newValue) || { 'keys': [] };
         var touched = KEYS.filter(function (k) {
-            return changes[k] && !applying[k];
+            return (changes[k] && !applying[k]) || imported.keys.indexOf(k) !== -1;
         });
         if (!touched.length) {
             return;
@@ -428,17 +462,18 @@
         }).then(schedulePush);
     });
 
-    // A private window shares the stored provider and sign-ins with the normal
-    // windows but not the key or the folder, and its worker can't end what
-    // theirs has under way. So it changes none of that. (The options page has
-    // the same sentence in place of the controls.)
-    var SETUP = ['tabsetgo-sync-set-provider', 'tabsetgo-sync-connect', 'tabsetgo-sync-disconnect'];
+    // What a private window's worker refuses. The first three would change the
+    // provider and the sign-ins, which the normal windows use too; the last
+    // would claim a sync that did not happen. (The options page has the same
+    // sentence in place of the controls.)
+    var NORMAL_ONLY = ['tabsetgo-sync-set-provider', 'tabsetgo-sync-connect', 'tabsetgo-sync-disconnect',
+        'tabsetgo-sync-now'];
 
     chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
         if (!msg || typeof msg.type !== 'string') {
             return false;
         }
-        if (SETUP.indexOf(msg.type) !== -1 && NS.secrets.inPrivateWindow()) {
+        if (NORMAL_ONLY.indexOf(msg.type) !== -1 && isPrivate()) {
             sendResponse({ 'ok': false, 'error': 'Sync is set up in a normal window.' });
             return false;
         }
@@ -484,7 +519,9 @@
         return false;
     });
 
-    chrome.alarms.create('tabsetgo-sync', { 'periodInMinutes': 15 });
+    if (!isPrivate()) {
+        chrome.alarms.create('tabsetgo-sync', { 'periodInMinutes': 15 });
+    }
     chrome.alarms.onAlarm.addListener(function (alarm) {
         if (alarm.name === 'tabsetgo-sync') {
             pullNow();

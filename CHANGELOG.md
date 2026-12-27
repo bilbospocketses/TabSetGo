@@ -49,7 +49,8 @@ Historical release notes prior to this file live in [changes.txt](changes.txt).
   earlier versions are taken over at the worker's start. If the key is gone,
   nothing is sent and the options page asks to connect again.
 - WebDAV and the cloud providers are not used from a private window, which
-  has no access to that key. The normal windows go on syncing. Sync is also
+  has no access to that key, and Browser sync runs in the normal windows' worker
+  only. The normal windows go on syncing. Sync is also
   set up in normal windows only: the options page of a private window says so
   in place of the controls.
 - `minimum_chrome_version` is 104, the first version with the `favicon`
@@ -101,6 +102,11 @@ Historical release notes prior to this file live in [changes.txt](changes.txt).
   sync had ever been on, because the flag there is never cleared. That
   replaced the redirect URL with an old one and turned the background mirror
   on again. Only a fresh install restores from `storage.sync` now.
+- With a private window open, two workers served one storage: each took what the
+  other had pulled for an edit made here, gave it the current time and sent it
+  back, so it could win over a newer change of another machine. Only the worker
+  of the normal windows stamps, pulls and pushes now. A change or an import in
+  a private window is still sent, by that worker.
 - The Apps page stayed blank if storage answered before the page had been read
   to its end, or failed at once. 4.1.0 has the first of the two, but only a test
   that forced the order showed it there; 400 ordinary openings did not.
