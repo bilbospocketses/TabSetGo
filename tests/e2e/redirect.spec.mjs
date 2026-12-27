@@ -1400,23 +1400,25 @@ record('S22e with equal change times the address that arrives is taken and not a
   store.local.url === OTHER && counts.pushes === 0 && store.sync.syncDoc.settings.url === OTHER,
   `local.url=${JSON.stringify(store.local.url)} account=${JSON.stringify(store.sync.syncDoc.settings.url)} pushes=${counts.pushes}`);
 
-// storage.sync changes while it is not the active provider.
-async function arrivesUnasked(syncProvider) {
-  await setState(ops, { local: { url: HERE, syncProvider } });
+// storage.sync changes while it is not the active provider. The other one is
+// the test provider, which would answer a pull (local.syncLastPull shows it),
+// with the mirror's flag still on, as 4.1.0 could leave it.
+async function arrivesUnasked(syncProvider, syncOptions) {
+  await setState(ops, { local: { url: HERE, syncProvider: 'off', __testFakeProvider: true, __fakeRemote: remoteDoc(FILLED, 9999999999999) } });
   await drainEngine({ empty: false });
-  await ops.evaluate((p) => chrome.storage.local.set({ syncProvider: p }), syncProvider);
+  await ops.evaluate((state) => chrome.storage.local.set(state), { syncProvider, syncOptions });
   await arrives(OTHER, 9999999999999);
   await quiet();
   return localState(ops);
 }
-const withOff = await arrivesUnasked('off');
-const withOther = await arrivesUnasked('webdav');
+const withOff = await arrivesUnasked('off', false);
+const withOther = await arrivesUnasked('fake', true);
 await ops.evaluate(() => chrome.storage.sync.remove(['syncDoc', 'url']));
 await quiet();
 const afterRemoval = await localState(ops);
 record('S22f while Browser sync is not the one that is on, its changes do nothing here',
   [withOff, withOther, afterRemoval].every((l) => l.url === HERE && !l.syncLastPull && !l.syncLastError),
-  `off=${JSON.stringify(withOff.url)} webdav=${JSON.stringify(withOther.url)} after a removal=${JSON.stringify(afterRemoval.url)}`);
+  `off=${JSON.stringify(withOff.url)} another=${JSON.stringify(withOther.url)} pulled=${!!withOther.syncLastPull} after a removal=${JSON.stringify(afterRemoval.url)}`);
 
 // The document taken out of storage.sync, with Browser sync on: nothing arrives.
 await browserSyncOn(HERE, 5000);
