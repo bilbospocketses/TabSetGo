@@ -13,7 +13,7 @@
     var KEYS = NS.doc.SETTINGS_KEYS;
 
     var applying = {};      // key -> the values the engine itself has just written, as JSON
-    var edited = {};        // key -> time of an edit whose stamp may not be stored yet
+    var edited = {};        // key -> an edit whose time may not be stored yet, see timeOf()
     var pushTimer = null;
     var requests = {};      // provider id -> AbortController for what it has under way
     var leaving = {};       // the same, already aborted, while its disconnect runs
@@ -122,12 +122,35 @@
                     settings[k] = items[k];
                 }
             });
-            var stamps = Object.assign({}, items.syncStamps);
-            Object.keys(edited).forEach(function (k) {
-                stamps[k] = Math.max(stamps[k] || 0, edited[k]);
+            var stamps = {};
+            KEYS.forEach(function (k) {
+                stamps[k] = timeOf(k, items.syncStamps);
             });
             return NS.doc.build(settings, stamps);
         });
+    }
+
+    // The moment `at`, or just after `time` if this machine's clock is behind.
+    // The value that is replaced may carry the time of a machine whose clock is
+    // ahead; stamped with less, the new one would be undone by the next pull.
+    function laterThan(time, at) {
+        return Math.max(at, time + 1);
+    }
+
+    // The change time of a key: the stored one, or that of an edit which may
+    // not be stored yet. The edit's own is settled once, by whoever needs it
+    // first, and is the same for every pull, push and stamp after that. Worked
+    // out anew each time it would go on rising, and be pushed for ever.
+    function timeOf(k, stored) {
+        var time = (stored && stored[k]) || 0;
+        var edit = edited[k];
+        if (!edit) {
+            return time;
+        }
+        if (edit.time === undefined) {
+            edit.time = laterThan(Math.max(time, edit.after), edit.at);
+        }
+        return Math.max(time, edit.time);
     }
 
     function recordError(e) {
@@ -287,7 +310,8 @@
         });
     }
 
-    // Import deliberately wins everywhere: imported keys get stamp = now.
+    // Import deliberately wins everywhere: imported keys get a time later than
+    // the one they replace.
     function importDoc(doc) {
         if (!doc || doc.version !== 1 || !doc.settings) {
             return Promise.reject(new Error('not a TabSetGo settings file'));
@@ -308,12 +332,11 @@
         return oneAtATime(function () {
             return chrome.storage.local.get(['syncStamps']).then(function (items) {
                 var stamps = items.syncStamps || {};
-                var now = Date.now();
                 var toSet = {};
                 KEYS.forEach(function (k) {
                     if (doc.settings[k] !== undefined) {
                         toSet[k] = doc.settings[k];
-                        stamps[k] = now;
+                        stamps[k] = laterThan(timeOf(k, stamps), Date.now());
                     }
                 });
                 markApplying(toSet);
@@ -473,26 +496,30 @@
         if (!touched.length) {
             return;
         }
-        // From here on the edit counts as made now, also for a pull or push whose
-        // turn comes before the stamp is stored.
-        var now = Date.now();
-        touched.forEach(function (k) { edited[k] = now; });
+        // From here on the edit counts, also for a pull or push whose turn comes
+        // before its time is stored. `after`: an earlier edit that isn't stored
+        // yet may have been pushed already.
+        var edits = {};
+        touched.forEach(function (k) {
+            edits[k] = edited[k] = { 'at': Date.now(), 'after': (edited[k] && edited[k].time) || 0 };
+        });
         oneAtATime(function () {
             return chrome.storage.local.get(['syncStamps']).then(function (items) {
                 var stamps = items.syncStamps || {};
-                touched.forEach(function (k) { stamps[k] = now; });
+                touched.forEach(function (k) { stamps[k] = timeOf(k, stamps); });
                 return chrome.storage.local.set({ 'syncStamps': stamps });
             });
         }).then(function () {
             touched.forEach(function (k) {
-                if (edited[k] === now) {
+                if (edited[k] === edits[k]) {
                     delete edited[k];
                 }
             });
         }, function () {
-            // The stamp could not be stored. Then `edited` is all that knows of
+            // The time could not be stored. Then `edited` is all that knows of
             // the edit, so the entry stays: the next push sends it and the next
-            // merge stores it. It can only raise a time, never lower a later one.
+            // merge stores it. After that it changes nothing, since a stored
+            // time as late or later counts instead.
         }).then(schedulePush);
     });
 

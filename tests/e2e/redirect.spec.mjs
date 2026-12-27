@@ -1648,6 +1648,96 @@ record("S28i an edit whose change time could not be stored is sent all the same,
   (await worker().evaluate(() => self.__failed)) && sentAnyway.url === EDITED && sentAnyway.newer &&
     afterLater.url === OTHER && afterLater.syncStamps.url === 9999999999999 && sharedUrl() === OTHER,
   `sent=${JSON.stringify(sentAnyway)} after a later change=${JSON.stringify(afterLater.url)} stamp=${afterLater.syncStamps.url}`);
+
+// --- Scenario 29: the other machine's clock is ahead, so the value that is
+// replaced here carries a time this machine has not reached. The new one must
+// count as later all the same, and by one step only, or it is pushed for ever.
+const AHEAD = Date.now() + 3600_000;
+const onFile = { webdavConfig: sharedConfig, syncProvider: 'webdav', syncFirstExchange: false };
+const theirs = () => ({ url: OTHER, at: AHEAD });
+async function replaces(how) {
+  await beforeConnect(OTHER, AHEAD);
+  sharedFile = JSON.stringify(remoteDoc(OTHER, AHEAD));
+  await ops.evaluate((s) => chrome.storage.local.set(s), onFile);
+  await how();
+  for (let i = 0; i < 2; i++) await syncIt();
+  await quiet();
+  const local = await localState(ops);
+  const here = { url: local.url, at: local.syncStamps.url };
+  const file = JSON.parse(sharedFile);
+  const there = theirs();
+  const pushes = [await machineTurn(there), await machineTurn({ ...here })];
+  return { url: here.url, steps: here.at - AHEAD, file: file.settings.url, there: there.url, pushesAfter: pushes.join() };
+}
+const syncIt = () => ops.evaluate(() => chrome.runtime.sendMessage({ type: 'tabsetgo-sync-now' }));
+const editIt = (url) => ops.evaluate((url) => chrome.storage.local.set({ url }), url);
+const wins = (r) => r.url === EDITED && r.steps === 1 && r.file === EDITED && r.there === EDITED && r.pushesAfter === '0,0';
+const editAhead = await replaces(() => editIt(EDITED));
+record('S29a an edit of a value with a time ahead of the clock here survives, and the other machine takes it', wins(editAhead), JSON.stringify(editAhead));
+const importAhead = await replaces(() => ops.evaluate((url) => chrome.runtime.sendMessage({
+  type: 'tabsetgo-sync-import', doc: { version: 1, updatedAt: 1, settings: { url }, stamps: { url: 1 } },
+}), EDITED));
+record('S29b an import over such a value wins everywhere, too', wins(importAhead), JSON.stringify(importAhead));
+
+// Browser sync brings the replaced value once more, with a change of theme. In
+// the first round the edit's time could not be stored before that (its write
+// fails), in the second it was.
+async function arrivesAgain(stampFails) {
+  await browserSyncOn(OTHER, AHEAD);
+  if (stampFails) {
+    await worker().evaluate(() => {
+      const area = chrome.storage.local;
+      const real = area.set;
+      area.set = function (items, ...rest) {
+        if (Object.keys(items).join() !== 'syncStamps') return real.call(area, items, ...rest);
+        area.set = real;
+        return Promise.reject(new Error('the disk is full'));
+      };
+    });
+  }
+  await editIt(EDITED);
+  await worker().evaluate(async () => { for (let i = 0; i < 6; i++) await chrome.storage.local.get(null); });
+  const stampBefore = (await localState(ops)).syncStamps.url;
+  await ops.evaluate((sync) => chrome.storage.sync.set(sync), {
+    url: OTHER, theme: 'dark', syncOptions: true,
+    syncDoc: { version: 1, updatedAt: AHEAD + 5, settings: { url: OTHER, theme: 'dark' }, stamps: { url: AHEAD, theme: AHEAD + 5 } },
+  });
+  await waitFor('the theme that came with it to be taken', async () => (await localState(ops)).theme === 'dark');
+  await quiet();
+  const settled = await quiet();
+  for (let i = 0; i < 3; i++) await syncIt();
+  const later = await quiet();
+  const s = await readStorage(ops);
+  return {
+    stored: stampBefore !== AHEAD, url: s.local.url, steps: s.local.syncStamps.url - AHEAD,
+    account: s.sync.syncDoc.settings.url, pushesAfter: later.pushes - settled.pushes,
+  };
+}
+const survives = (r) => r.url === EDITED && r.steps === 1 && r.account === EDITED && r.pushesAfter === 0;
+const notStored = await arrivesAgain(true);
+record('S29c the replaced value arriving before the time of the edit is stored does not undo it, and pushes stop',
+  !notStored.stored && survives(notStored), JSON.stringify(notStored));
+const isStored = await arrivesAgain(false);
+record('S29d the replaced value arriving after it is stored does not undo it either', isStored.stored && survives(isStored), JSON.stringify(isStored));
+
+// Two machines edit in turn, one with its clock an hour ahead.
+sharedFile = JSON.stringify(remoteDoc(OTHER, AHEAD));
+const fast = theirs();
+const slow = { url: HERE, at: 1000 };
+await machineTurn(slow); // takes the fast one's address and time
+await beforeConnect(slow.url, slow.at);
+await ops.evaluate((s) => chrome.storage.local.set(s), onFile);
+for (const url of ['https://slow-1.example/', 'https://slow-2.example/']) await editIt(url);
+await quiet();
+await syncIt();
+await quiet();
+Object.assign(slow, { url: (await localState(ops)).url, at: (await localState(ops)).syncStamps.url });
+await machineTurn(fast);
+const fastTook = fast.url;
+const pushesLeft = [await machineTurn(slow), await machineTurn(fast)];
+record('S29e two machines whose clocks differ end up with the last edit and stop pushing',
+  fastTook === 'https://slow-2.example/' && slow.url === fast.url && sharedUrl() === fast.url && pushesLeft.join() === '0,0',
+  JSON.stringify({ slow: slow.url, fast: fast.url, file: sharedUrl(), pushesAfter: pushesLeft.join() }));
 await worker().evaluate(() => { Object.assign(self.TabSetGoSync.providers.get('browser'), self.__real); });
 await setState(ops, { local: { url: TARGET, syncProvider: 'off' } });
 sharedDav.close();
@@ -2367,6 +2457,28 @@ record('S25c an import in a private window wins everywhere, also where the value
   imported?.ok === true && inFile().stamps.url > beforeImport && inFile().settings.url === 'https://private-edit.example/' &&
     state.local.syncStamps.url === inFile().stamps.url,
   `reply=${JSON.stringify(imported)} newer in the file=${inFile().stamps.url > beforeImport}`);
+
+// The same import over a value whose time is ahead of the clock here.
+const ahead = Date.now() + 3600_000;
+remoteFile = JSON.stringify(remoteDoc('https://ahead.example/', ahead));
+await inExtension(copyId, () => chrome.runtime.sendMessage({ type: 'tabsetgo-sync-now' }));
+const tookAhead = (await stored(copyId)).local;
+await askPrivate({
+  type: 'tabsetgo-sync-import',
+  doc: { version: 1, updatedAt: 1, settings: { url: 'https://private-edit.example/' }, stamps: { url: 1 } },
+});
+await waitFor("the normal worker to stamp the import", async () => (await stored(copyId)).local.syncStamps.url !== ahead);
+await inExtension(copyId, () => chrome.runtime.sendMessage({ type: 'tabsetgo-sync-now' }));
+await waitFor('the import to reach the file or to be undone', async () =>
+  inFile().settings.url === 'https://private-edit.example/' || (await stored(copyId)).local.url === 'https://ahead.example/');
+state = await stored(copyId);
+record('S29f an import in a private window over a value with a time ahead of the clock here wins everywhere',
+  tookAhead.url === 'https://ahead.example/' && tookAhead.syncStamps.url === ahead &&
+    state.local.url === 'https://private-edit.example/' && inFile().settings.url === 'https://private-edit.example/' &&
+    inFile().stamps.url === ahead + 1,
+  `took=${JSON.stringify(tookAhead.url)} local.url=${JSON.stringify(state.local.url)} file=${JSON.stringify(inFile().settings.url)} steps=${inFile().stamps.url - ahead}`);
+// S25d below starts from this address.
+await inExtension(copyId, () => chrome.storage.local.set({ url: 'https://private-edit.example/' }));
 
 // Browser sync, which a private window could reach: a newer document lies in
 // storage.sync (put there with the mirror off, so that nobody was told).

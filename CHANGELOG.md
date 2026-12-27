@@ -104,6 +104,9 @@ Historical release notes prior to this file live in [changes.txt](changes.txt).
   on again. Only a fresh install restores from `storage.sync` now.
 - Two machines with different URLs and the same change time, as after an update
   from 4.0, wrote over each other at every sync. Both now end up with one.
+- An edit or import here was undone if the value it replaced carried a later
+  time, from a machine whose clock is ahead. It now always counts as later than
+  what it replaces.
 - An edit made within a second after a sync had changed the same setting was not
   recognized as one, and a later sync could undo it. Edits are told from the
   extension's own writes by their value now. An import can no longer be
