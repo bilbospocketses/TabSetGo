@@ -1924,6 +1924,10 @@ const halfOpts = (path = 'sync') => ({ baseUrl: `http://127.0.0.1:${halfDav.addr
 const connectHalf = (path) => ops.evaluate((opts) =>
   chrome.runtime.sendMessage({ type: 'tabsetgo-sync-connect', id: 'webdav', opts }), halfOpts(path));
 const halfUrl = () => (halfFile === null ? null : JSON.parse(halfFile).settings.url);
+// The address in the text of a settings file; null if the text is none.
+const urlIn = (text) => {
+  try { return JSON.parse(text).settings.url; } catch { return null; }
+};
 
 // This machine's address is empty and newer. Its first upload is refused; then
 // another machine has put its address there, and the next exchange comes by each
@@ -1970,7 +1974,7 @@ await folderFile('');
 await turnOn('folder');
 const overEmpty = { file: await folderFile(), error: (await localState(ops)).syncLastError };
 record('S31b an empty file in the synced folder, as an upload cut off in the middle leaves it, is no file yet',
-  !overEmpty.error && overEmpty.file.includes(FILLED), JSON.stringify(overEmpty));
+  !overEmpty.error && urlIn(overEmpty.file) === FILLED, JSON.stringify(overEmpty));
 await folderFile('{"version":1,');
 await syncIt();
 await quiet();
@@ -1994,7 +1998,7 @@ halfRefuses = 0;
 await syncIt();
 const overBlank = { before: whenFull, file: halfFile, error: (await localState(ops)).syncLastError };
 record('S31h an empty file on a WebDAV server is no file yet, either: the first connect goes on and ends the error',
-  /507/.test(overBlank.before) && overBlank.file.includes(FILLED) && !overBlank.error, JSON.stringify(overBlank));
+  /507/.test(overBlank.before) && urlIn(overBlank.file) === FILLED && !overBlank.error, JSON.stringify(overBlank));
 
 // A file unchanged for 30 days, from a server that says so and gives no rule for
 // keeping it: a browser may then answer a read for 3 days from what it has.
