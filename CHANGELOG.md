@@ -144,9 +144,10 @@ Historical release notes prior to this file live in [changes.txt](changes.txt).
   to a sync provider then replaced the URL there, and so on every other
   machine, with the empty one. An install stores none now, and at the first
   exchange with a provider a filled URL wins over an empty one, whichever side
-  has it and whichever is newer. That covers machines installed before, too. An
-  exchange whose upload is refused does not count as the first one. Afterwards,
-  a URL cleared on purpose is synced as before.
+  has it and whichever is newer. That covers machines installed before, too. If
+  the provider has no file yet, the exchange counts as the first one only once
+  its upload has worked. Afterwards, a URL cleared on purpose is synced as
+  before.
 - WebDAV: the browser could answer a read of the settings file from its own
   cache, for a tenth of the file's age, if the server sends `Last-Modified` and
   no caching rule. A change from another machine then arrived late, and an old
