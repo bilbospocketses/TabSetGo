@@ -51,7 +51,11 @@
                             the address bar is up to the browser; TabSetGo can't control it.
                         </p>
                     </div>
-                    <div class="setting-card">
+                    <div class="setting-card" ng-show="privateWindow">
+                        <h3>Sync across devices</h3>
+                        <p class="hint">Sync is set up in a normal window.</p>
+                    </div>
+                    <div class="setting-card" ng-hide="privateWindow">
                         <h3>Sync across devices</h3>
                         <p class="hint">
                             Off by default; your settings stay on this machine. Pick a provider and TabSetGo

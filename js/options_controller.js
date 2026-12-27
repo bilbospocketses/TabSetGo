@@ -15,6 +15,7 @@
             // page always reads and writes storage.local and just asks the
             // engine to pull before displaying.
             $scope.folderSupported = (typeof window.showDirectoryPicker === 'function');
+            $scope.privateWindow = !!chrome.extension.inIncognitoContext;
 
             $scope.syncProviders = [
                 { id: 'off', label: 'Off', note: 'Settings stay on this machine.', available: true },

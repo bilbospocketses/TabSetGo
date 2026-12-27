@@ -428,8 +428,18 @@
         }).then(schedulePush);
     });
 
+    // A private window shares the stored provider and sign-ins with the normal
+    // windows but not the key or the folder, and its worker can't end what
+    // theirs has under way. So it changes none of that. (The options page has
+    // the same sentence in place of the controls.)
+    var SETUP = ['tabsetgo-sync-set-provider', 'tabsetgo-sync-connect', 'tabsetgo-sync-disconnect'];
+
     chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
         if (!msg || typeof msg.type !== 'string') {
+            return false;
+        }
+        if (SETUP.indexOf(msg.type) !== -1 && NS.secrets.inPrivateWindow()) {
+            sendResponse({ 'ok': false, 'error': 'Sync is set up in a normal window.' });
             return false;
         }
         if (msg.type === 'tabsetgo-sync-now') {

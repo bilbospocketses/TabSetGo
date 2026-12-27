@@ -1937,6 +1937,53 @@ record('S20l a private window neither makes a key nor calls the stored sign-in l
     fileAuth.length > 0 && fileAuth.every((a) => a === basic('u', 'update-secret-9')),
   `private: ${JSON.stringify(inPrivate)} error=${state.local.syncLastError}`);
 
+// S23: what is set up there would change the normal windows' sync, so the
+// worker refuses it, and the page says so where the controls would be.
+const NORMAL_WINDOW = 'Sync is set up in a normal window.';
+const openOptions = async (incognito) => {
+  if (incognito) await inExtension(copyId, (url) => { chrome.windows.create({ incognito: true, url }); }, `chrome-extension://${copyId}/options.html`);
+  else await (await second.newPage()).goto(`chrome-extension://${copyId}/options.html`);
+  const page = await waitFor(`the options page (private: ${incognito})`, async () => second.pages().find((p) => p.url().endsWith('/options.html')));
+  await optionsReady(page);
+  return page;
+};
+const syncCard = (page) => page.evaluate((sentence) => {
+  const visible = (e) => e.offsetParent !== null;
+  const cards = [...document.querySelectorAll('.setting-card')].filter((c) =>
+    visible(c) && c.querySelector('h3')?.textContent === 'Sync across devices');
+  return {
+    incognito: chrome.extension.inIncognitoContext,
+    cards: cards.length,
+    says: cards.some((c) => c.innerText.includes(sentence)),
+    controls: cards.flatMap((c) => [...c.querySelectorAll('input, button')]).filter(visible).map((e) => e.title || e.value || e.type),
+  };
+}, NORMAL_WINDOW);
+const normalPage = await openOptions(false);
+const cardNormal = await syncCard(normalPage);
+await normalPage.close();
+const beforePrivate = await stored(copyId);
+const privateAgain = await openOptions(true);
+const cardPrivate = await syncCard(privateAgain);
+record('S23a in a private window the options page shows one sentence instead of the sync controls',
+  cardPrivate.incognito === true && cardPrivate.cards === 1 && cardPrivate.says && cardPrivate.controls.length === 0 &&
+    cardNormal.incognito === false && cardNormal.cards === 1 && !cardNormal.says && ['off', 'webdav', 'Sync now', 'Disconnect WebDAV'].every((c) => cardNormal.controls.includes(c)),
+  `private=${JSON.stringify(cardPrivate)} normal=${JSON.stringify(cardNormal)}`);
+const refusals = await privateAgain.evaluate(async (opts) => {
+  const ask = (msg) => chrome.runtime.sendMessage(msg);
+  return {
+    'set-provider': await ask({ type: 'tabsetgo-sync-set-provider', id: 'off' }),
+    connect: await ask({ type: 'tabsetgo-sync-connect', id: 'webdav', opts }),
+    disconnect: await ask({ type: 'tabsetgo-sync-disconnect', id: 'webdav' }),
+  };
+}, fileConfig);
+await privateAgain.close();
+state = await stored(copyId);
+const setUp = (s) => JSON.stringify([s.local.syncProvider, s.local.syncOptions, s.local.webdavConfig, s.local.syncFirstExchange]);
+record('S23b the worker of a private window refuses to choose, connect or disconnect, and changes nothing',
+  Object.values(refusals).every((r) => r.ok === false && r.error === NORMAL_WINDOW) &&
+    setUp(state) === setUp(beforePrivate) && state.local.syncProvider === 'webdav' && !!state.local.webdavConfig,
+  `${JSON.stringify(refusals)} unchanged=${setUp(state) === setUp(beforePrivate)}`);
+
 state = await updateTo('4.1.0.3', {
   sync: { ...LEFTOVER, url: 'https://mine.example/', syncDoc: undefined },
   local: { url: 'https://mine.example/', syncOptions: true, syncProvider: 'browser', lastInstall: 5, usingStorageApi: true },

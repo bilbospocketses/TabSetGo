@@ -49,7 +49,9 @@ Historical release notes prior to this file live in [changes.txt](changes.txt).
   earlier versions are taken over at the worker's start. If the key is gone,
   nothing is sent and the options page asks to connect again.
 - WebDAV and the cloud providers are not used from a private window, which
-  has no access to that key. The normal windows go on syncing.
+  has no access to that key. The normal windows go on syncing. Sync is also
+  set up in normal windows only: the options page of a private window says so
+  in place of the controls.
 - `minimum_chrome_version` is 104, the first version with the `favicon`
   permission.
 - The store zip no longer carries the e2e suite's test provider, the source
